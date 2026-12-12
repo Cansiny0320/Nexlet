@@ -1,5 +1,29 @@
 import { expect, it } from 'vite-plus/test';
-import { nextGridIndex } from '../src/renderer/launcher-navigation';
+import { nextGridIndex, trackLauncherPointer } from '../src/renderer/launcher-navigation';
+
+it('窗口变高时先到达的鼠标事件不改变选择，下一次移动立即生效', () => {
+  const viewport = { innerWidth: 800, innerHeight: 270 };
+  const pointer = trackLauncherPointer(viewport);
+  pointer.moved({ screenX: 870, screenY: 205, movementX: 358, movementY: -179 });
+  viewport.innerHeight = 720;
+  const duringResize = { screenX: 512, screenY: 384, movementX: -358, movementY: 179 };
+  expect(pointer.moved(duringResize)).toBe(false);
+  pointer.resize();
+  expect(pointer.moved(duringResize)).toBe(false);
+  expect(pointer.moved({ screenX: 513, screenY: 384, movementX: 1, movementY: 0 })).toBe(true);
+});
+
+it('窗口缩小后即使系统报告零位移，屏幕坐标变化仍可选择结果', () => {
+  const viewport = { innerWidth: 800, innerHeight: 634 };
+  const pointer = trackLauncherPointer(viewport);
+  const hover = { screenX: 512, screenY: 267, movementX: 0, movementY: 0 };
+  expect(pointer.moved(hover)).toBe(false);
+  expect(pointer.moved({ screenX: 487, screenY: 115, movementX: -25, movementY: -269 })).toBe(true);
+  viewport.innerHeight = 270;
+  pointer.resize();
+  expect(pointer.moved(hover)).toBe(true);
+  expect(pointer.moved(hover)).toBe(false);
+});
 
 it.each([
   { columns: 9, pinned: 14, recent: 4 },

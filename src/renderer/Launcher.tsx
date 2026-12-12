@@ -34,7 +34,7 @@ import { formatShortcut } from '../shared/shortcut-display';
 import type { LaunchInput, InputSource, SearchResponse } from '../shared/launch';
 import { api, useApp, ToolIcon, errorText } from './common';
 import { ActionMenu, useActionShortcut } from './ActionMenu';
-import { nextGridIndex } from './launcher-navigation';
+import { nextGridIndex, trackLauncherPointer } from './launcher-navigation';
 
 const emptyCommands: Command[] = [];
 const batchSize = 64;
@@ -138,6 +138,27 @@ export function Launcher({
   useLayoutEffect(() => {
     container.current?.scrollTo({ top: 0 });
   }, [requestKey]);
+  useEffect(() => {
+    const pointer = trackLauncherPointer(window);
+    const move = (event: MouseEvent) => {
+      if (!pointer.moved(event) || !(event.target instanceof Element)) return;
+      const command = event.target.closest<HTMLElement>('[data-command-id]');
+      if (
+        !command ||
+        command.hasAttribute('aria-current') ||
+        !container.current?.contains(command) ||
+        document.activeElement?.hasAttribute('data-command-id')
+      )
+        return;
+      setSelected(command.dataset.commandId!);
+    };
+    window.addEventListener('resize', pointer.resize);
+    window.addEventListener('mousemove', move);
+    return () => {
+      window.removeEventListener('resize', pointer.resize);
+      window.removeEventListener('mousemove', move);
+    };
+  }, [setSelected]);
   useEffect(() => {
     let valid = true;
     setResponse(null);
@@ -780,15 +801,6 @@ const CommandButton = memo(function CommandButton({
       title={[command.name, command.subtitle].filter(Boolean).join('\n')}
       onClick={() => onLaunch(command)}
       onFocus={() => onSelect(command.id)}
-      onMouseMove={(event) => {
-        // Windows can emit zero-movement mouse events when the results resize the window.
-        if (
-          !selected &&
-          (event.movementX || event.movementY) &&
-          !document.activeElement?.hasAttribute('data-command-id')
-        )
-          onSelect(command.id);
-      }}
       onContextMenu={(event) => {
         event.preventDefault();
         onSelect(command.id);

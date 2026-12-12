@@ -8,6 +8,7 @@ import {
 import { mkdtemp, mkdir, writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { observeLauncherSelection } from './launcher-selection';
 let app: ElectronApplication, page: Page, folder: string;
 const errors: string[] = [];
 async function call(action: string, payload?: unknown, target = page) {
@@ -265,11 +266,16 @@ test('固定与最近不重复，固定排序和最近单项移除；列表选�
   const search = page.locator('.launcher-input');
   await search.fill('json');
   await expect(page.locator('.tool-row.selected')).toHaveAttribute('data-command-id', 'tool:json');
-  await page.getByRole('button', { name: '清除搜索' }).click();
-  await expect(page.getByRole('button', { name: '全部 >', exact: true })).toBeInViewport({
-    ratio: 1,
-  });
-  await expect(page.locator('.tool-row').first()).toHaveAttribute('aria-current', 'true');
+  const finish = await observeLauncherSelection(page);
+  try {
+    await page.getByRole('button', { name: '清除搜索' }).click();
+    await expect(page.getByRole('button', { name: '全部 >', exact: true })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(page.locator('.tool-row').first()).toHaveAttribute('aria-current', 'true');
+  } finally {
+    await finish();
+  }
   await call('launch', { id: 'tool:encoding' });
   await home();
   await page.getByRole('button', { name: '编码转换', exact: true }).click({ button: 'right' });

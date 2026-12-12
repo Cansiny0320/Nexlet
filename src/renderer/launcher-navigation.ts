@@ -1,3 +1,25 @@
+export function trackLauncherPointer(viewport: Pick<Window, 'innerHeight' | 'innerWidth'>) {
+  let width = viewport.innerWidth,
+    height = viewport.innerHeight;
+  let x: number | undefined, y: number | undefined;
+  return {
+    resize() {
+      width = viewport.innerWidth;
+      height = viewport.innerHeight;
+    },
+    moved(event: Pick<MouseEvent, 'screenX' | 'screenY' | 'movementX' | 'movementY'>) {
+      // Windows can report a move before resize, then zero deltas on the next real move.
+      const changed =
+        x === undefined
+          ? !!(event.movementX || event.movementY)
+          : x !== event.screenX || y !== event.screenY;
+      x = event.screenX;
+      y = event.screenY;
+      return changed && height === viewport.innerHeight && width === viewport.innerWidth;
+    },
+  };
+}
+
 export function nextGridIndex({
   index,
   columns,
