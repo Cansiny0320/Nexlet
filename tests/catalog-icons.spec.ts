@@ -1,6 +1,7 @@
 import { test, expect, _electron as electron } from '@playwright/test';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
+import { observeLauncherSelection } from './launcher-selection';
 
 test('全部工具和展开的最近使用补齐图标，读取失败保留占位图', async () => {
   await mkdir('.tmp', { recursive: true });
@@ -54,9 +55,17 @@ test('全部工具和展开的最近使用补齐图标，读取失败保留占�
       return nativeImage.createFromPath(file).toDataURL();
     }, path.resolve('assets/icon.png'));
     await expect(page.locator('.launcher-footer')).toContainText('86 个应用');
-    await page.getByRole('button', { name: '全部 >', exact: true }).click();
-    await expect(page.locator('.launcher-input')).toBeFocused();
-    await expect(page.locator('[data-command-id]').first()).toHaveAttribute('aria-current', 'true');
+    const finish = await observeLauncherSelection(page);
+    try {
+      await page.getByRole('button', { name: '全部 >', exact: true }).click();
+      await expect(page.locator('.launcher-input')).toBeFocused();
+      await expect(page.locator('[data-command-id]').first()).toHaveAttribute(
+        'aria-current',
+        'true',
+      );
+    } finally {
+      await finish();
+    }
     await expect(
       page
         .locator('.tool-tile')

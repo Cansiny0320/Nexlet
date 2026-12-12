@@ -91,7 +91,8 @@ test('点击重启安装直接执行更新，不再弹出二次确认', async ()
       n.main.webContents.send('host-change', 'navigate:settings');
       n.main.webContents.send('host-change', 'state');
     });
-    await expect(page.getByRole('status')).toHaveText('版本 99.0.0 已下载，准备安装');
+    const row = page.locator('.setting-row').filter({ hasText: '应用更新' });
+    await expect(row.getByRole('status')).toHaveText('版本 99.0.0 已下载，准备安装');
     // 记录瞬时弹窗，避免只检查最终 DOM 漏掉确认框。
     await page.evaluate(() => {
       (window as any).__updateConfirmationShown = false;
@@ -100,17 +101,13 @@ test('点击重启安装直接执行更新，不再弹出二次确认', async ()
           (window as any).__updateConfirmationShown = true;
       }).observe(document.body, { childList: true, subtree: true });
     });
-    await page
-      .locator('.setting-row')
-      .filter({ hasText: '应用更新' })
-      .getByRole('button', { name: '重启安装', exact: true })
-      .click();
+    await row.getByRole('button', { name: '重启安装', exact: true }).click();
     await expect(page.locator('.modal-backdrop')).toHaveCount(0);
     await expect
       .poll(() => app.evaluate(() => (globalThis as any).__nexlet.updateInstallCalls))
       .toEqual([[true, true]]);
     expect(await page.evaluate(() => (window as any).__updateConfirmationShown)).toBe(false);
-    await expect(page.getByRole('status')).toHaveText('正在准备安装并重启…');
+    await expect(row.getByRole('status')).toHaveText('正在准备安装并重启…');
   } finally {
     await app.close();
   }
@@ -159,7 +156,8 @@ test('更新说明显示格式，下载显示实际字节、速度和校验阶�
     await expect(
       page.locator('.release-notes script, .release-notes img, .release-notes [onclick]'),
     ).toHaveCount(0);
-    await expect(page.getByRole('status')).toHaveText('正在下载 25%');
+    const status = page.locator('.setting-row').filter({ hasText: '应用更新' }).getByRole('status');
+    await expect(status).toHaveText('正在下载 25%');
     await expect(page.locator('.update-progress-meta')).toHaveText(
       '已下载 33.8 MB / 135.0 MB250.0 KB/s',
     );
@@ -178,7 +176,7 @@ test('更新说明显示格式，下载显示实际字节、速度和校验阶�
       });
       n.main.webContents.send('host-change', 'state');
     });
-    await expect(page.getByRole('status')).toHaveText('正在连接下载，请稍候…');
+    await expect(status).toHaveText('正在连接下载，请稍候…');
     await expect(page.getByRole('progressbar')).not.toHaveAttribute('value');
     await expect(page.locator('.release-notes-plain')).toHaveText('普通文本第一行\n第二行');
     await app.evaluate(() => {
@@ -186,7 +184,7 @@ test('更新说明显示格式，下载显示实际字节、速度和校验阶�
       Object.assign(n.updates.status, { percent: 100, transferred: 135000000, total: 135000000 });
       n.main.webContents.send('host-change', 'state');
     });
-    await expect(page.getByRole('status')).toHaveText('下载完成，正在校验更新包…');
+    await expect(status).toHaveText('下载完成，正在校验更新包…');
     await expect(page.getByRole('button', { name: '重启安装', exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally {

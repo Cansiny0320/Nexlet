@@ -70,8 +70,9 @@ test('自动检查开关持久化，后台发现新版后首页可进入更新�
       animations: 'disabled',
     });
     await page.getByRole('button', { name: '有新版本', exact: true }).click();
-    await expect(page.getByRole('status')).toHaveText('发现新版本 99.0.0');
-    await expect(page.getByRole('button', { name: '下载便携版', exact: true })).toBeVisible();
+    const update = page.locator('.setting-row').filter({ hasText: '应用更新' });
+    await expect(update.getByRole('status')).toHaveText('发现新版本 99.0.0');
+    await expect(update.getByRole('button', { name: '下载便携版', exact: true })).toBeVisible();
     await page.getByText('版本更新说明', { exact: true }).click();
     await expect(page.locator('.release-notes')).toContainText('自动检查发现的版本说明');
     await toggle.click();

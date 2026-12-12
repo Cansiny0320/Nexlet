@@ -175,7 +175,8 @@ test('焦点移动和 Enter 始终操作当前文件，筛选子目录不重复�
   await expect(row('nested.txt')).toBeVisible();
   await page.getByLabel('筛选当前文件夹').fill('NOTHERE');
   await expect(page.getByText('当前文件夹没有匹配项')).toBeVisible();
-  expect(await app.evaluate(() => (globalThis as any).__browseCalls)).toEqual([
+  const calls: string[] = await app.evaluate(() => (globalThis as any).__browseCalls);
+  expect(calls.map((file) => path.resolve(file))).toEqual([
     root,
     path.join(root, 'child'),
     path.join(root, 'child'),

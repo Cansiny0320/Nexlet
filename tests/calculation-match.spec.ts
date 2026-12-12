@@ -2,6 +2,7 @@ import { test, expect, _electron as electron, type ElectronApplication } from '@
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { observeLauncherSelection } from './launcher-selection';
 
 let app: ElectronApplication;
 let directory: string;
@@ -98,27 +99,32 @@ test('列表刷新时静止的鼠标不覆盖键盘默认选中项，实际移�
     window.nexlet.call('commandConfig', { action: 'layout', value: 'list' }),
   );
   const input = page.locator('.launcher-input');
-  await input.fill('1+');
-  const translation = page.locator(
-    '[data-command-id="plugin:org.nexlet.text-match-fixture:translate"]',
-  );
-  const clipboard = page.locator('[data-command-id="match:clipboard"]');
-  await input.hover();
-  await clipboard.hover();
-  await expect(clipboard).toHaveClass(/selected/);
-  await input.press('ArrowUp');
-  await expect(translation).toHaveClass(/selected/);
-  await input.fill('1+1');
-  const calculation = page.locator('[data-command-id="match:calc"]');
-  await expect(calculation).toBeVisible();
-  await page.evaluate(
-    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-  );
-  await expect(calculation).toHaveClass(/selected/);
-  // Windows can synthesize a zero-movement event after the window resizes.
-  await clipboard.dispatchEvent('mousemove', { movementX: 0, movementY: 0 });
-  await expect(calculation).toHaveClass(/selected/);
-  await input.hover();
-  await clipboard.hover();
-  await expect(clipboard).toHaveClass(/selected/);
+  const finish = await observeLauncherSelection(page);
+  try {
+    await input.fill('1+');
+    const translation = page.locator(
+      '[data-command-id="plugin:org.nexlet.text-match-fixture:translate"]',
+    );
+    const clipboard = page.locator('[data-command-id="match:clipboard"]');
+    await input.hover();
+    await clipboard.hover();
+    await expect(clipboard).toHaveClass(/selected/);
+    await input.press('ArrowUp');
+    await expect(translation).toHaveClass(/selected/);
+    await input.fill('1+1');
+    const calculation = page.locator('[data-command-id="match:calc"]');
+    await expect(calculation).toBeVisible();
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    await expect(calculation).toHaveClass(/selected/);
+    // Windows can synthesize a zero-movement event after the window resizes.
+    await clipboard.dispatchEvent('mousemove', { movementX: 0, movementY: 0 });
+    await expect(calculation).toHaveClass(/selected/);
+    await input.hover();
+    await clipboard.hover();
+    await expect(clipboard).toHaveClass(/selected/);
+  } finally {
+    await finish();
+  }
 });
