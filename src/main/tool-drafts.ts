@@ -15,7 +15,7 @@ export class ToolDrafts {
   private resources = new Map<string, Uint8Array>();
   private resourceKeys = new Set<string>();
   private resourceQueue: Promise<void> = Promise.resolve();
-  private saved = '';
+  private saved?: [string, Record<string, unknown>][];
   constructor(private store: DraftStorage) {
     if (store.settings().restoreToolSessions) {
       for (const [key, value] of Object.entries(store.get('tool-drafts', {})))
@@ -30,28 +30,35 @@ export class ToolDrafts {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error(t('工具状态无效'));
     const json = JSON.stringify(value);
     if (Buffer.byteLength(json) > 4_000_000) throw Error(t('工具状态超过 4 MB'));
+    const last = this.saved?.at(-1);
+    const snapshot =
+      last?.[0] === key && JSON.stringify(last[1]) === json ? last[1] : JSON.parse(json);
     this.values.delete(key);
-    this.values.set(key, JSON.parse(json));
+    this.values.set(key, snapshot);
     // Bound the in-memory cache, including plugin drafts, without an idle timer.
     while (this.values.size > 40) this.values.delete(this.values.keys().next().value!);
     this.persist();
   }
   persist() {
-    const value = this.store.settings().restoreToolSessions
-      ? Object.fromEntries([...this.values].filter(([key]) => key.startsWith('main:')))
-      : {};
-    const json = JSON.stringify(value);
-    if (json !== this.saved) {
-      this.store.set('tool-drafts', value);
-      this.saved = json;
-    }
+    const entries = this.store.settings().restoreToolSessions
+      ? [...this.values].filter(([key]) => key.startsWith('main:'))
+      : [];
+    // Snapshots are immutable. Compare references in eviction order without encoding unrelated drafts.
+    const saved = this.saved;
+    if (
+      saved?.length === entries.length &&
+      entries.every(([key, value], index) => saved[index][0] === key && saved[index][1] === value)
+    )
+      return;
+    this.store.set('tool-drafts', Object.fromEntries(entries));
+    this.saved = entries;
   }
   clear() {
     this.values.clear();
     this.resources.clear();
     this.resourceKeys.clear();
     this.store.set('tool-drafts', {});
-    this.saved = '{}';
+    this.saved = [];
     return this.persistResources();
   }
   async readResource(key: string): Promise<Uint8Array | null> {

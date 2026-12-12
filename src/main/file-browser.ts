@@ -4,6 +4,7 @@ import type { Dir } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DirectoryPage, FileInfo, FileResult } from '../shared/everything';
+import { compareFileResults } from '../shared/file-order';
 
 interface Listing {
   path: string;
@@ -84,6 +85,7 @@ export class FileBrowser {
       listing.dir ??= await opendir(file);
       if (!active()) throw new Error(t('目录请求已过期'));
       const items: FileResult[] = [];
+      const query = filter.toLocaleLowerCase();
       let done = false;
       // Bound both returned rows and scanning work; even sparse filters yield.
       for (let scanned = 0; scanned < 500 && items.length < 100; scanned++) {
@@ -93,7 +95,7 @@ export class FileBrowser {
           done = true;
           break;
         }
-        if (!entry.name.toLocaleLowerCase().includes(filter.toLocaleLowerCase())) continue;
+        if (query && !entry.name.toLocaleLowerCase().includes(query)) continue;
         const child = path.join(file, entry.name);
         let directory = entry.isDirectory();
         if (entry.isSymbolicLink())
@@ -119,11 +121,7 @@ export class FileBrowser {
         parent = next;
       }
       for (const item of [...items, ...ancestors]) grants.add(item.path);
-      items.sort(
-        (a, b) =>
-          Number(b.directory) - Number(a.directory) ||
-          a.name.localeCompare(b.name, undefined, { numeric: true }),
-      );
+      items.sort(compareFileResults);
       listing.cursor = randomUUID();
       if (done) this.forget(owner);
       return {

@@ -72,6 +72,8 @@ for (const layout of ['grid', 'list'] as const) {
     await expect(calculation).toHaveAttribute('aria-label', '计算稿纸');
     await expect(calculation).toHaveClass(/selected/);
     await expect(calculation.locator('img')).toBeVisible();
+    await expect(page.getByText('1+1 = 2', { exact: false })).toBeVisible();
+    await expect(page.locator('.no-match')).toHaveCount(0);
     await input.press('Enter');
     const first = page.getByRole('textbox', { name: '第 1 行计算公式' });
     await expect(first).toHaveValue('1+1');

@@ -61,6 +61,7 @@ export type WindowInput =
   | { action: 'view'; view: string }
   | { action: 'height'; height: number }
   | { action: 'detach'; view: string; snapshot?: ToolSessionSnapshot };
+export const MAX_ACTION_IDS = 256;
 export type ClipActionInput =
   | { action: 'writeText' | 'pasteText'; text: string }
   | { action: 'writeImage' | 'saveImage'; data: string }

@@ -42,11 +42,21 @@ test('全部工具和展开的最近使用补齐图标，读取失败保留占�
       });
       n.store.set('pinned', []);
       n.store.set('recent', []);
+      const withIcons = n.catalog.withIcons.bind(n.catalog);
+      n.fixtureIconRequests = 0;
+      n.catalog.withIcons = async (commands: { id: string }[]) => {
+        n.fixtureIconRequests += commands.filter((item) =>
+          item.id.startsWith('app:icon-test-'),
+        ).length;
+        return withIcons(commands);
+      };
       n.main.webContents.send('host-change', 'state');
       return nativeImage.createFromPath(file).toDataURL();
     }, path.resolve('assets/icon.png'));
     await expect(page.locator('.launcher-footer')).toContainText('86 个应用');
     await page.getByRole('button', { name: '全部 >', exact: true }).click();
+    await expect(page.locator('.launcher-input')).toBeFocused();
+    await expect(page.locator('[data-command-id]').first()).toHaveAttribute('aria-current', 'true');
     await expect(
       page
         .locator('.tool-tile')
@@ -56,11 +66,23 @@ test('全部工具和展开的最近使用补齐图标，读取失败保留占�
     await expect(
       page.getByRole('button', { name: 'Icon fixture 84', exact: true }).locator('img'),
     ).toHaveAttribute('src', icon);
+    await expect(page.locator('.launcher-footer')).toBeInViewport({ ratio: 1 });
+    expect(await app.evaluate(() => (globalThis as any).__nexlet.fixtureIconRequests)).toBe(85);
     await expect(
       page.getByRole('button', { name: 'Missing icon', exact: true }).locator('.tool-icon'),
     ).toBeVisible();
     await page.screenshot({ path: 'test-results/catalog-icons-all.png' });
+    const input = page.locator('.launcher-input');
+    const commands = page.locator('[data-command-id]');
+    await input.press('ArrowRight');
+    await input.dispatchEvent('keydown', { key: 'ArrowRight', repeat: true });
+    await expect(commands.nth(2)).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('[data-command-id][tabindex="0"]')).toHaveCount(1);
+    await commands.nth(2).focus();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: '网格展示' })).toBeFocused();
     await page.getByRole('button', { name: '返回固定', exact: true }).click();
+    await expect(page.locator('.launcher-input')).toBeFocused();
     await app.evaluate(() => {
       const n = (globalThis as any).__nexlet;
       n.store.set(

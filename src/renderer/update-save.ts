@@ -1,11 +1,26 @@
 // Keep a failed unmounted editor's save callback until its pending data is saved.
 const pendingEditors = new Set<() => Promise<void>>();
 export function registerUpdateSave(save: () => Promise<void>) {
-  pendingEditors.add(save);
+  let unmounted = false;
+  let finalSave: Promise<void> | undefined;
+  const run = () => {
+    if (!unmounted) return save();
+    if (finalSave) return finalSave;
+    finalSave = save().then(
+      () => {
+        pendingEditors.delete(run);
+      },
+      (error) => {
+        finalSave = undefined;
+        throw error;
+      },
+    );
+    return finalSave;
+  };
+  pendingEditors.add(run);
   return () => {
-    void save()
-      .then(() => pendingEditors.delete(save))
-      .catch(() => {});
+    unmounted = true;
+    void run().catch(() => {});
   };
 }
 export async function saveBeforeUpdate() {

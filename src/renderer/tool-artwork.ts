@@ -13,6 +13,7 @@ export const builtInArtwork: Readonly<Record<string, string>> = {
   'tool:clipboard': clipboard,
   'tool:timestamp': timestamp,
   'tool:web': web,
+  'input:url': web,
   'tool:scratchpad': scratchpad,
   'tool:plugins': plugins,
   'tool:json': json,

@@ -39,9 +39,8 @@ function Row({
   const element = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = element.current!;
-    const update = () => measure(id, node.getBoundingClientRect().height);
-    update();
-    const observer = new ResizeObserver(update);
+    measure(id, node.getBoundingClientRect().height);
+    const observer = new ResizeObserver(([entry]) => measure(id, entry.borderBoxSize[0].blockSize));
     observer.observe(node);
     return () => observer.disconnect();
   }, [id, measure]);
@@ -80,7 +79,8 @@ export function VirtualList({
       result.push(result[result.length - 1] + (heights.current.get(id) ?? ESTIMATE));
     return result;
   }, [ids, version]);
-  const committed = useRef({ ids, offsets });
+  const committed = useRef({ ids, offsets }),
+    scrollTop = useRef(0);
   const measure = useCallback((id: string, height: number) => {
     if (height <= 0 || Math.abs((heights.current.get(id) ?? ESTIMATE) - height) < 0.5) return;
     heights.current.set(id, height);
@@ -88,17 +88,33 @@ export function VirtualList({
   }, []);
   const updateViewport = useCallback(() => {
     const node = element.current;
-    if (node) setViewport({ top: node.scrollTop, height: node.clientHeight });
+    if (!node) return;
+    const top = node.scrollTop,
+      height = node.clientHeight;
+    scrollTop.current = top;
+    const { offsets } = committed.current;
+    setViewport((previous) => {
+      if (
+        height === previous.height &&
+        atOffset(offsets, top) === atOffset(offsets, previous.top) &&
+        atOffset(offsets, top + height) === atOffset(offsets, previous.top + height)
+      )
+        return previous;
+      return { top, height };
+    });
   }, []);
   useLayoutEffect(() => {
     const node = element.current!;
-    let width = node.clientWidth;
+    let height = node.clientHeight;
     const observer = new ResizeObserver(() => {
-      if (node.clientWidth !== width) {
-        width = node.clientWidth;
-        heights.current.clear();
-        setVersion((value) => value + 1);
-      }
+      const nextHeight = node.clientHeight;
+      if (
+        nextHeight < height &&
+        node.scrollTop > 0 &&
+        node.scrollTop + height >= node.scrollHeight - 1
+      )
+        node.scrollTop = node.scrollHeight - nextHeight;
+      height = nextHeight;
       updateViewport();
     });
     observer.observe(node);
@@ -109,14 +125,28 @@ export function VirtualList({
     const previous = committed.current,
       node = element.current;
     if (node && previous.offsets !== offsets && previous.ids.length) {
-      const top = node.scrollTop,
+      // A new scroll can reach the DOM before its event. Only trust the last
+      // recorded position when shrinking content has clamped it to the end.
+      const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+      const clamped = scrollTop.current > maxTop && node.scrollTop >= maxTop - 1;
+      const top = clamped ? scrollTop.current : node.scrollTop,
         oldIndex = atOffset(previous.offsets, top),
-        newIndex = ids.indexOf(previous.ids[oldIndex]);
-      node.scrollTop =
-        newIndex < 0 ? 0 : offsets[newIndex] + Math.max(0, top - previous.offsets[oldIndex]);
-      updateViewport();
+        newIndex = previous.ids === ids ? oldIndex : ids.indexOf(previous.ids[oldIndex]);
+      const withinRow = Math.max(0, top - previous.offsets[oldIndex]);
+      if (newIndex < 0) node.scrollTop = 0;
+      else if (
+        previous.ids === ids &&
+        top > 0 &&
+        top + node.clientHeight >= previous.offsets.at(-1)! - 1
+      )
+        node.scrollTop = maxTop;
+      else {
+        const height = offsets[newIndex + 1] - offsets[newIndex];
+        node.scrollTop = offsets[newIndex] + (withinRow < height ? withinRow : 0);
+      }
     }
     committed.current = { ids, offsets };
+    updateViewport();
   }, [ids, offsets, updateViewport]);
   useLayoutEffect(() => {
     const valid = new Set(ids);
@@ -130,7 +160,8 @@ export function VirtualList({
         if (!node || index < 0 || index >= ids.length) return;
         const top = offsets[index],
           bottom = offsets[index + 1];
-        if (index === 0 || top < node.scrollTop) node.scrollTop = top;
+        if (index === 0 || top < node.scrollTop || bottom - top > node.clientHeight)
+          node.scrollTop = top;
         else if (bottom > node.scrollTop + node.clientHeight)
           node.scrollTop = bottom - node.clientHeight;
         updateViewport();
@@ -148,6 +179,8 @@ export function VirtualList({
     <div
       ref={element}
       className="clipboard-list"
+      role="listbox"
+      aria-multiselectable="true"
       tabIndex={0}
       aria-label={t('剪贴板历史')}
       onScroll={updateViewport}

@@ -47,11 +47,53 @@ test.afterAll(async () => {
 });
 test.describe.configure({ mode: 'serial' });
 
+test('功能筛选和本地项编辑支持方向键、Esc 和关闭后焦点恢复', async () => {
+  const filter = page.getByLabel('筛选功能');
+  await filter.fill('JSON 工具');
+  const list = page.locator('.command-management-list');
+  const first = list.locator('.command-management-row').first();
+  await expect(first).toContainText('JSON 工具');
+  await expect(list.locator('[tabindex="0"]')).toHaveCount(1);
+  await expect
+    .poll(() => filter.evaluate((node) => parseFloat(getComputedStyle(node).paddingLeft)))
+    .toBeGreaterThanOrEqual(29);
+  await expect(list).not.toHaveAttribute('inert', '');
+  await filter.press('ArrowDown');
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('功能别名', { exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(first).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(filter).toBeFocused();
+  await filter.press('Escape');
+  await expect(filter).toHaveValue('');
+  await expect(filter).toBeFocused();
+  const add = page.getByRole('button', { name: '添加本地启动项', exact: true });
+  await add.click();
+  await expect(page.getByLabel('本地项名称')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(add).toBeFocused();
+  await page.locator('.settings-panel').evaluate((node) => {
+    node.scrollTop = 0;
+  });
+  expect(errors).toEqual([]);
+});
+
 test('shortcut recording saves base keys and preserves command cancellation and input guards', async () => {
   const mac = process.platform === 'darwin';
   const wake = page.getByLabel('全局快捷键', { exact: true });
   const row = wake.locator('xpath=ancestor::div[contains(@class,"setting-row")]');
   const original = (await call('state')).settings.shortcut;
+  const originalLabel = await wake.inputValue();
+  await row.getByRole('button', { name: '录制', exact: true }).click();
+  await expect(wake).toBeFocused();
+  await wake.dispatchEvent('keydown', { key: 'Process', code: 'KeyJ', isComposing: true });
+  await wake.dispatchEvent('keydown', { key: 'j', code: 'KeyJ', repeat: true });
+  await expect(wake).toHaveAttribute('readonly');
+  await page.keyboard.press('Escape');
+  await expect(wake).toHaveValue(originalLabel);
+  await expect(wake).not.toHaveAttribute('readonly');
   await row.getByRole('button', { name: '录制', exact: true }).click();
   await wake.dispatchEvent('keydown', {
     key: mac ? '∆' : 'j',
@@ -65,11 +107,15 @@ test('shortcut recording saves base keys and preserves command cancellation and 
   await wake.fill(original);
   await row.getByRole('button', { name: '保存', exact: true }).click();
 
+  await page.getByLabel('筛选功能').fill('nothing-found-123456');
+  await expect(page.locator('.command-management-list')).toContainText('没有匹配的功能');
   await page.getByLabel('筛选功能').fill('JSON');
   const commandRow = page.locator('.command-management-row').filter({ hasText: 'JSON 工具' });
   await commandRow.click();
   const command = page.getByLabel('功能快捷键', { exact: true });
+  await expect(page.getByLabel('功能别名', { exact: true })).toBeFocused();
   await page.getByRole('button', { name: '录制快捷键', exact: true }).click();
+  await expect(command).toBeFocused();
   for (const event of [
     { key: 'Alt', code: 'AltLeft', altKey: true },
     { key: 'j', code: 'KeyJ', ctrlKey: true, altKey: true, repeat: true },
@@ -78,7 +124,7 @@ test('shortcut recording saves base keys and preserves command cancellation and 
     await command.dispatchEvent('keydown', event);
     await expect(command).toHaveAttribute('readonly');
   }
-  await command.press('Escape');
+  await page.keyboard.press('Escape');
   await expect(command).not.toHaveAttribute('readonly');
   await expect(command).toHaveValue('');
   await page.getByRole('button', { name: '录制快捷键', exact: true }).click();
@@ -111,7 +157,7 @@ test('shortcut labels follow the platform while editing, recording and saving re
   await row.getByRole('button', { name: '保存', exact: true }).click();
   expect((await call('state')).settings.shortcut).toBe('Control+Alt+F10');
   await row.getByRole('button', { name: '录制', exact: true }).click();
-  await wake.press('Control+Shift+F11');
+  await page.keyboard.press('Control+Shift+F11');
   await expect(wake).toHaveValue(mac ? 'Control+Shift+F11' : 'Ctrl+Shift+F11');
   await row.getByRole('button', { name: '保存', exact: true }).click();
   await expect.poll(async () => (await call('state')).settings.shortcut).toBe('Control+Shift+F11');
@@ -282,4 +328,24 @@ test('浅深色与窄窗口菜单不被滚动容器裁切', async () => {
     }
   }
   expect(errors).toEqual([]);
+});
+
+test('小窗口里功能设置保存失败后保留输入，并同时显示原因和保存按钮', async () => {
+  await page.getByLabel('筛选功能').fill('JSON');
+  await page.locator('.command-management-row').filter({ hasText: 'JSON 工具' }).click();
+  const editor = page.getByRole('dialog', { name: /JSON 工具/ });
+  const aliases = Array.from({ length: 21 }, (_, index) => `别名${index}`).join('\n');
+  await editor.getByLabel('功能别名').fill(aliases);
+  await app.evaluate(() => (globalThis as any).__nexlet.main.setContentSize(640, 350));
+  await expect.poll(() => page.evaluate(() => innerHeight)).toBe(350);
+  const save = editor.getByRole('button', { name: '保存功能设置' });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await save.click();
+  await expect(editor.getByRole('alert')).toContainText('别名最多 20 个');
+  await expect(editor.getByRole('alert')).toBeInViewport({ ratio: 1 });
+  await expect(editor.getByLabel('功能别名')).toHaveValue(aliases);
+  await expect(save).toBeEnabled();
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
 });

@@ -1,3 +1,4 @@
+/// <reference lib="esnext.typedarrays" />
 import { formatLocale, t } from '../shared/i18n';
 import type { WebShortcut } from '../shared/types';
 import { validateWebShortcut } from '../shared/web-shortcuts';
@@ -8,17 +9,11 @@ import { Copy, RefreshCw, Plus, Trash2, Globe, Pencil } from 'lucide-react';
 import { api, useApp, errorText, PanelHeader, Empty, IconButton } from './common';
 
 function encode64(value: string) {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 8192)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return btoa(binary);
+  return new TextEncoder().encode(value).toBase64();
 }
 function decode64(value: string) {
-  const binary = atob(value.replace(/\s/g, ''));
-  return new TextDecoder('utf-8', { fatal: true }).decode(
-    Uint8Array.from(binary, (c) => c.charCodeAt(0)),
-  );
+  const bytes = Uint8Array.fromBase64(value.replace(/\s/g, ''));
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 export function ToolsPanel({ tool, initial }: { tool: string; initial: string }) {
   const { toast } = useApp();
@@ -46,23 +41,34 @@ export function ToolsPanel({ tool, initial }: { tool: string; initial: string })
       toast(errorText(e), true);
     }
   };
-  function process(action: string) {
-    try {
-      setError('');
-      if (input.length > 500000) throw new Error(t('文本过长，最多处理 50 万字符'));
-      if (tool === 'encoding')
-        setOutput(
-          mode === 'base64'
-            ? action === 'encode'
-              ? encode64(input)
-              : decode64(input)
-            : action === 'encode'
-              ? encodeURIComponent(input)
-              : decodeURIComponent(input),
-        );
-    } catch (e) {
-      setError(errorText(e));
+  function clearResult() {
+    setOutput('');
+    setError('');
+  }
+  function convert(action: 'encode' | 'decode') {
+    if (input.length > 500000) {
       setOutput('');
+      setError(t('文本过长，最多处理 50 万字符'));
+      return;
+    }
+    const encode = action === 'encode';
+    try {
+      const transform =
+        mode === 'base64'
+          ? encode
+            ? encode64
+            : decode64
+          : encode
+            ? encodeURIComponent
+            : decodeURIComponent;
+      setOutput(transform(input));
+      setError('');
+    } catch (e) {
+      setOutput('');
+      if (e instanceof URIError) setError(t('无法转换 URL 组件，请检查文本和百分号编码'));
+      else if (!encode && mode === 'base64')
+        setError(t('无法解码，请检查 Base64 格式和 UTF-8 编码'));
+      else setError(errorText(e));
     }
   }
   useEffect(() => {
@@ -81,9 +87,10 @@ export function ToolsPanel({ tool, initial }: { tool: string; initial: string })
           description={t('本地时区：{{v0}}', {
             v0: Intl.DateTimeFormat().resolvedOptions().timeZone,
           })}
-        />
+        >
+          <ResultActions result={{ type: 'text', text: valid ? parsed.toISOString() : '' }} />
+        </PanelHeader>
         <div className="field-label">{t('Unix 时间戳 → 日期')}</div>
-        <ResultActions result={{ type: 'text', text: valid ? parsed.toISOString() : '' }} />
         <div className="form-row">
           <input
             aria-label={t('Unix 时间戳')}
@@ -219,17 +226,16 @@ export function ToolsPanel({ tool, initial }: { tool: string; initial: string })
           value={mode}
           onChange={(e) => {
             setMode(e.target.value);
-            setOutput('');
-            setError('');
+            clearResult();
           }}
         >
           <option value="base64">Base64</option>
           <option value="url">{t('URL 组件')}</option>
         </select>
-        <button className="button primary" onClick={() => process('encode')}>
+        <button className="button primary" disabled={!input} onClick={() => convert('encode')}>
           {t('编码')}
         </button>
-        <button className="button" onClick={() => process('decode')}>
+        <button className="button" disabled={!input} onClick={() => convert('decode')}>
           {t('解码')}
         </button>
         <span className="flex-spacer" />
@@ -245,27 +251,35 @@ export function ToolsPanel({ tool, initial }: { tool: string; initial: string })
           <textarea
             className="code-editor"
             aria-label={t('工具输入')}
+            autoFocus={!input}
             value={input}
             maxLength={500000}
             spellCheck={false}
             placeholder={t('输入要转换的文本…')}
-            onChange={(e) => setInput(e.target.value)}
+            aria-invalid={!!error}
+            aria-describedby={error ? 'encoding-error' : undefined}
+            onChange={(e) => {
+              setInput(e.target.value);
+              clearResult();
+            }}
           />
         </div>
         <div>
           <label>{t('结果')}</label>
           <textarea
-            className={`code-editor ${error ? 'has-error' : ''}`}
+            className="code-editor"
             aria-label={t('工具结果')}
             readOnly
-            value={error || output}
+            value={output}
             spellCheck={false}
           />
         </div>
       </div>
       <div className="tool-status">
         {error ? (
-          <span className="error-text">{error}</span>
+          <span className="error-text" id="encoding-error" role="alert">
+            {error}
+          </span>
         ) : (
           t('{{v0}} 字符', { v0: input.length, count: input.length })
         )}
@@ -371,11 +385,11 @@ export function WebPanel() {
             <div key={item.id} className="web-item">
               <Globe size={24} />
               <button className="web-link" onClick={() => void open(item)}>
-                <strong>
+                <strong title={item.name}>
                   {item.name}
                   {item.type === 'search' ? t(' · 搜索') : ''}
                 </strong>
-                <span>{item.url}</span>
+                <span title={item.url}>{item.url}</span>
               </button>
               <div className="web-edit-actions">
                 <IconButton

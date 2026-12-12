@@ -1,6 +1,20 @@
 import type { ClipItem } from './types';
 
 export const CLIP_PAGE_SIZE = 40;
+export const CLIP_SUMMARY_LIMIT = 600;
+export function clipTextLength(text: string) {
+  let length = text.length;
+  const pairs = /[\uD800-\uDBFF][\uDC00-\uDFFF]/g;
+  while (pairs.test(text)) length--;
+  return length;
+}
+
+export function clipPreview(text: string, limit: number) {
+  if (text.length < limit) return text;
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
 export interface ClipSummary extends Omit<ClipItem, 'hash' | 'html' | 'ocrText'> {
   textLength: number;
   hasHtml?: boolean;

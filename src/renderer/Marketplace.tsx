@@ -1,6 +1,6 @@
-import { t } from '../shared/i18n';
+import { currentLocale, t } from '../shared/i18n';
 import { localizedLabels } from '../shared/plugin-locales';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { LayoutGrid, List, Puzzle, RefreshCw, Search } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -65,26 +65,34 @@ export function MarketPanel() {
     }, 750);
     return () => clearTimeout(timer);
   }, [tasks]);
-  const entries = (market?.entries ?? [])
-    .filter(
-      (p) =>
-        (!category || p.category === category) &&
-        [
-          p.name,
-          p.description,
-          p.author,
-          p.category,
-          ...Object.values(p.locales ?? {}).flatMap(Object.values),
-        ]
-          .join(' ')
-          .toLowerCase()
-          .includes(query.toLowerCase()),
-    )
-    .sort((a, b) =>
-      sort === 'updated'
-        ? (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0)
-        : localizedLabels(a).name.localeCompare(localizedLabels(b).name),
-    );
+  const locale = currentLocale();
+  const term = query.toLowerCase();
+  const entries = useMemo(
+    () =>
+      (market?.entries ?? [])
+        .filter(
+          (p) =>
+            (!category || p.category === category) &&
+            (!term ||
+              [
+                p.name,
+                p.description,
+                p.author,
+                p.category,
+                ...Object.values(p.locales ?? {}).flatMap(Object.values),
+              ]
+                .join(' ')
+                .toLowerCase()
+                .includes(term)),
+        )
+        .map((entry) => localizedLabels(entry, locale))
+        .sort((a, b) =>
+          sort === 'updated'
+            ? (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0)
+            : a.name.localeCompare(b.name),
+        ),
+    [market, category, term, sort, locale],
+  );
   const categories = [...new Set(market?.entries.map((p) => p.category) ?? [])];
   const openLink = (url: string) =>
     void api('marketLink', url).catch((e) => toast(errorText(e), true));
@@ -205,9 +213,8 @@ export function MarketPanel() {
         </Empty>
       ) : (
         <div className={layout === 'grid' ? 'market-grid' : 'market-list'}>
-          {entries.map((original) => {
-            const entry = localizedLabels(original),
-              installed = state.plugins.find((p) => p.manifest.id === entry.id),
+          {entries.map((entry) => {
+            const installed = state.plugins.find((p) => p.manifest.id === entry.id),
               reason = marketAvailability(
                 entry,
                 state.platform,

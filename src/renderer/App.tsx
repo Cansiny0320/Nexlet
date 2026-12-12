@@ -1,6 +1,14 @@
 import { t } from '../shared/i18n';
 import { ToolSessionContext, createToolSession } from './tool-session';
-import { lazy, useState, useEffect, useRef, useCallback, useTransition } from 'react';
+import {
+  lazy,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+  useTransition,
+} from 'react';
 import { Pin, Minus, Square, X, ChevronLeft, ExternalLink, GripVertical } from 'lucide-react';
 import type { AppState, PluginSessionState } from '../shared/types';
 import { BUILTIN_COMMANDS } from '../shared/types';
@@ -55,23 +63,39 @@ export function App() {
     [loadError, setLoadError] = useState('');
   const [view, setView] = useState(params.get('view') || 'launcher'),
     [query, setQuery] = useState(''),
+    [queryComposing, setQueryComposing] = useState(false),
     [payload, setPayload] = useState('');
   const navigationGeneration = useRef(0);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeDraft = useRef({ view, query, payload, session });
-  activeDraft.current = { view, query, payload, session };
+  const draftWrite = useRef<Promise<unknown> | null>(null);
   const saveDraft = useCallback(async () => {
     const current = activeDraft.current;
     if (!BUILTIN_COMMANDS.some((command) => command.id === 'tool:' + current.view)) return;
-    await api('toolDraft', {
+    if (draftWrite.current) {
+      await draftWrite.current;
+      return;
+    }
+    const write = api('toolDraft', {
       action: 'save',
       view: current.view,
       state: { values: current.session.values, query: current.query, payload: current.payload },
     });
+    draftWrite.current = write;
+    try {
+      await write;
+    } catch (error) {
+      if (draftWrite.current === write) draftWrite.current = null;
+      throw error;
+    }
   }, []);
   useEffect(() => registerUpdateSave(saveDraft), [saveDraft]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    activeDraft.current = { view, query, payload, session };
+    draftWrite.current = null;
+    if (!BUILTIN_COMMANDS.some((command) => command.id === 'tool:' + view)) return;
     const changed = () => {
+      draftWrite.current = null;
       if (draftTimer.current) clearTimeout(draftTimer.current);
       draftTimer.current = setTimeout(() => {
         void saveDraft().catch((error) => setNotification({ text: errorText(error), error: true }));
@@ -80,6 +104,7 @@ export function App() {
     session.changed = changed;
     changed();
     return () => {
+      if (draftTimer.current) clearTimeout(draftTimer.current);
       session.changed = undefined;
     };
   }, [session, view, query, payload, saveDraft]);
@@ -143,6 +168,7 @@ export function App() {
         startNavigation(() => {
           if (generation !== navigationGeneration.current) return;
           setLaunchInput(null);
+          setQueryComposing(false);
           setSession(createToolSession((draft?.values as Record<string, unknown>) || {}));
           setView(next);
           setPayload(draft ? String(draft.payload || '') : initial);
@@ -206,9 +232,11 @@ export function App() {
         setState((current) => (current ? { ...current, update } : current));
       }
       if (event === 'drafts-cleared') {
+        navigationGeneration.current++;
         if (draftTimer.current) clearTimeout(draftTimer.current);
         setSession(createToolSession());
         setView('launcher');
+        setQueryComposing(false);
         setQuery('');
         setPayload('');
       }
@@ -265,7 +293,11 @@ export function App() {
   }, [refresh, navigate, toast, syncPlugin, openWebQuery, saveDraft]);
   useEffect(() => {
     void api('window', { action: 'view', view }).catch((e) => toast(errorText(e), true));
-    setTimeout(() => input.current?.focus(), 50);
+    const timer = setTimeout(() => {
+      if (!document.querySelector('.modal-backdrop, dialog[open], [role=menu]'))
+        input.current?.focus();
+    }, 50);
+    return () => clearTimeout(timer);
   }, [view, toast]);
   useEffect(() => {
     void api('window', {
@@ -299,12 +331,13 @@ export function App() {
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (
+        !['Backspace', 'Escape', ','].includes(event.key) ||
         event.isComposing ||
         event.keyCode === 229 ||
         event.repeat ||
         dialogSpec ||
         transferring ||
-        document.querySelector('.modal-backdrop,dialog[open]')
+        (event.target instanceof Element && event.target.closest('dialog[open]'))
       )
         return;
       if (
@@ -536,6 +569,9 @@ export function App() {
                   placeholder={launchInput ? t('筛选处理功能…') : t('搜索功能 / 粘贴文件、图片')}
                   maxLength={INPUT_TEXT_LIMIT}
                   value={query}
+                  onCompositionStart={() => setQueryComposing(true)}
+                  onCompositionEnd={() => setQueryComposing(false)}
+                  onBlur={() => setQueryComposing(false)}
                   onChange={(e) => {
                     captureGeneration.current++;
                     setCapturing(false);
@@ -555,6 +591,9 @@ export function App() {
                   aria-label={t('搜索剪贴板')}
                   placeholder={t('搜索…')}
                   value={query}
+                  onCompositionStart={() => setQueryComposing(true)}
+                  onCompositionEnd={() => setQueryComposing(false)}
+                  onBlur={() => setQueryComposing(false)}
                   onChange={(e) => setQuery(e.target.value)}
                 />
                 {board && <span className="subtle">{t('悬浮中转')}</span>}
@@ -591,6 +630,18 @@ export function App() {
                   void pluginSearch.change(e.target.value).catch((e) => toast(errorText(e), true))
                 }
               />
+            )}
+            {(view === 'launcher' || view === 'clipboard') && query && (
+              <IconButton
+                className="clear-search"
+                title={t('清除搜索')}
+                onClick={() => {
+                  setQuery('');
+                  input.current?.focus();
+                }}
+              >
+                <X size={16} />
+              </IconButton>
             )}
             <div className="titlebar-spacer" />
             <div className="window-controls">
@@ -658,7 +709,12 @@ export function App() {
           <main
             className="main-content"
             inert={transferring}
-            onScrollCapture={() => {
+            onScrollCapture={(event) => {
+              if (
+                !(event.target instanceof HTMLElement) ||
+                !event.target.matches('.scroll-panel, textarea, .cm-scroller')
+              )
+                return;
               const scroll: Record<string, number> = {};
               document
                 .querySelectorAll<HTMLElement>(
@@ -692,9 +748,12 @@ export function App() {
                   launchInput={launchInput}
                   source={inputSource}
                   capturing={capturing}
+                  composing={queryComposing}
                 />
               )}
-              {view === 'clipboard' && <ClipboardPanel query={query} board={board} />}
+              {view === 'clipboard' && (
+                <ClipboardPanel query={query} board={board} composing={queryComposing} />
+              )}
               {view === 'scratchpad' && <ScratchpadPanel initialExpression={payload} />}
               {view === 'json' && <JsonTool initial={payload} />}
               {view === 'filesearch' && <FileSearch />}

@@ -99,6 +99,35 @@ test('普通结果不等待正则最终响应或图标，旧查询的延迟响�
   await expect(page.locator('[data-command-id="app:next"]')).toBeVisible();
 });
 
+test('搜索失败后可重试，链接动作退出后可继续用键盘选择', async () => {
+  const page = await application.firstWindow();
+  await application.evaluate(() => {
+    const matcher = (globalThis as any).__nexlet.matcher;
+    const original = matcher.search;
+    matcher.search = async () => {
+      matcher.search = original;
+      throw Error('搜索暂不可用');
+    };
+  });
+  const input = page.locator('.launcher-input');
+  const url = 'https://example.com/nexlet-test';
+  await input.fill(url);
+  await expect(page.getByRole('alert')).toContainText('搜索暂不可用');
+  await page.getByRole('button', { name: '重试' }).click();
+  await expect(page.locator('[data-command-id="input:url"]')).toHaveClass(/selected/);
+  await expect(input).toBeFocused();
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('menuitem', { name: '打开', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(url);
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('[data-command-id="match:clipboard"]')).toHaveClass(/selected/);
+  await page.getByRole('button', { name: '清除搜索' }).click();
+  await expect(input).toHaveValue('');
+  await expect(input).toBeFocused();
+});
+
 test('搜索只读取一份命令配置，不触发完整状态和自启动查询', async () => {
   const page = await application.firstWindow();
   await application.evaluate(() => {
@@ -249,6 +278,119 @@ test('剪贴板虚拟滚动、跨页多选、全文展开与独立窗口恢复',
   await expect(page.locator('.launcher-input')).toBeVisible();
   await popup.screenshot({ path: 'test-results/clipboard-paged-detached.png' });
   await popup.close();
+});
+
+test('长文本预览保留完整字符，换行不会在选中的文本中插入额外内容', async () => {
+  const page = await application.firstWindow();
+  const preview = ('x'.repeat(599) + '🙂' + '工具👩🏽‍💻'.repeat(12000)).padEnd(199999, 'y');
+  await application.evaluate((_, text) => {
+    const { store, clips } = (globalThis as any).__nexlet;
+    clips.stop();
+    store.addClip({
+      id: 'long',
+      hash: 'long',
+      kind: 'text',
+      text,
+      createdAt: Date.now(),
+      favorite: false,
+    });
+  }, preview + '👍全文');
+  await page.getByRole('button', { name: '剪贴板', exact: true }).first().click();
+  const row = page.locator('[data-clip-id="long"]');
+  await expect(row.locator('.clip-text')).toHaveText('x'.repeat(599));
+  await row.getByRole('button', { name: '展开', exact: true }).click();
+  await expect(row.getByRole('status')).toContainText('复制记录时会使用全文');
+  const selected = await row.locator('.clip-text.expanded').evaluate((node) => {
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(node);
+    const text = selection.toString();
+    selection.removeAllRanges();
+    return text;
+  });
+  expect(selected).toBe(preview);
+});
+
+test('剪贴板跨页选择提示数量限制，删除末项后仍能看到并操作相邻记录', async () => {
+  const page = await application.firstWindow();
+  await application.evaluate(() => {
+    const { store, clips } = (globalThis as any).__nexlet;
+    clips.stop();
+    const now = Date.now();
+    for (let i = 0; i < 340; i++) {
+      const id = 'range-' + i;
+      store.addClip({ id, hash: id, kind: 'text', text: id, createdAt: now + i, favorite: false });
+    }
+  });
+  await page.getByRole('button', { name: '剪贴板', exact: true }).first().click();
+  await expect(page.locator('[data-clip-id="range-339"]')).toHaveAttribute('aria-selected', 'true');
+  const list = page.locator('.clipboard-list');
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  const last = list.locator('[data-clip-id="range-0"]');
+  await expect(last).toBeInViewport();
+  await last.click({ modifiers: ['Shift'] });
+  await expect(page.locator('.selection-status')).toContainText('已选择 340 项');
+  await expect(page.locator('.selection-status')).toContainText('256');
+  const copy = page.getByRole('button', { name: '复制', exact: true });
+  await expect(copy).toBeDisabled();
+  await expect(last).toBeInViewport({ ratio: 0.98 });
+  await last.click();
+  await expect(copy).toBeEnabled();
+  await expect(page.locator('.selection-status')).toHaveCount(0);
+  await list.press('Delete');
+  await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
+  const neighbor = list.locator('[data-clip-id="range-1"]');
+  await expect(neighbor).toHaveAttribute('aria-selected', 'true');
+  await expect(neighbor).toBeInViewport();
+  await expect(copy).toBeEnabled();
+});
+
+test('多选恢复后取消最后一项，屏幕外的 256 项可以立即合并复制', async () => {
+  const page = await application.firstWindow();
+  const selected = await application.evaluate(({ clipboard }) => {
+    const host = (globalThis as any).__nexlet;
+    host.clips.stop();
+    clipboard.writeText = async (text: string) => {
+      host.copiedBatch = text;
+    };
+    const now = Date.now();
+    const ids = Array.from({ length: 500 }, (_, i) => {
+      const id = 'distant-' + i;
+      host.store.addClip({
+        id,
+        hash: id,
+        kind: 'text',
+        text: id,
+        createdAt: now + i,
+        favorite: false,
+      });
+      return id;
+    }).reverse();
+    const selected = ids.slice(0, 256);
+    host.drafts.save('main:clipboard', {
+      values: {
+        cursor: 499,
+        cursorId: ids[499],
+        selected: [...selected, ids[499]],
+        kind: 'all',
+      },
+    });
+    return selected;
+  });
+  await page.getByRole('button', { name: '剪贴板', exact: true }).first().click();
+  const last = page.locator('[data-clip-id="distant-0"]');
+  await expect(last).toBeInViewport();
+  const copy = page.getByRole('button', { name: '复制', exact: true });
+  await expect(copy).toBeDisabled();
+  await last.click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.locator('.selection-status')).toContainText('已选择 256 项');
+  await expect(copy).toBeEnabled();
+  await expect(last).toBeInViewport();
+  await copy.click();
+  await expect
+    .poll(() => application.evaluate(() => (globalThis as any).__nexlet.copiedBatch))
+    .toBe(selected.join('\n'));
 });
 
 test('剪贴板收到新记录时回到顶部并选中最新记录', async () => {

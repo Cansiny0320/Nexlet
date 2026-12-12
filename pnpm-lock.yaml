@@ -213,9 +213,18 @@ importers:
       '@codemirror/lang-json':
         specifier: ^6.0.2
         version: 6.0.2
+      '@codemirror/language':
+        specifier: ^6.13.1
+        version: 6.13.1
       '@codemirror/merge':
         specifier: ^6.12.2
         version: 6.12.2
+      '@codemirror/state':
+        specifier: ^6.7.6
+        version: 6.7.6
+      '@lezer/highlight':
+        specifier: ^1.2.5
+        version: 1.2.5
       '@playwright/test':
         specifier: ^1.64.0
         version: 1.64.0

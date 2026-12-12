@@ -1,6 +1,15 @@
 import { formatLocale, t } from '../shared/i18n';
-import { useToolState, useRestoreBarrier } from './tool-session';
-import { useState, useEffect, useRef } from 'react';
+import { useToolState, useRestoreBarrier, useRestoreCompletion } from './tool-session';
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from 'react';
 import {
   Search,
   FolderOpen,
@@ -12,6 +21,7 @@ import {
   ArrowLeft,
   ArrowUp,
   ChevronRight,
+  X,
 } from 'lucide-react';
 import type {
   FileSearchResult,
@@ -21,44 +31,65 @@ import type {
   DirectoryPage,
 } from '../shared/everything';
 import { SPOTLIGHT_IDLE } from '../shared/spotlight';
+import { compareFileResults } from '../shared/file-order';
 import { api, useApp, errorText, IconButton, Empty } from './common';
-import { FileIcon, fileKind } from './file-kind';
+import { FileIcon, fileTarget } from './file-kind';
+import { PreviewText } from './PreviewText';
 import './filesearch.css';
 import { ActionMenu, useActionShortcut } from './ActionMenu';
 import type { FilePreview } from '../shared/file-preview';
 
+interface FileMenu {
+  x: number;
+  y: number;
+  item: FileResult;
+}
+
+const fileDateOptions = {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+} as const;
+
 export function FileSearch() {
   const { state, toast, navigate } = useApp();
+  const locale = formatLocale();
+  const dates = useMemo(
+    () => ({
+      list: new Intl.DateTimeFormat(locale, fileDateOptions),
+      detail: new Intl.DateTimeFormat(locale, { ...fileDateOptions, second: '2-digit' }),
+    }),
+    [locale],
+  );
   const [query, setQuery] = useToolState('query', ''),
     [selected, setSelected] = useToolState('selected', '');
   const [trail, setTrail] = useToolState<string[]>('directoryTrail', []),
     [filter, setFilter] = useToolState('directoryFilter', ''),
     [browseSelected, setBrowseSelected] = useToolState('directorySelected', '');
   const [result, setResult] = useState<FileSearchResult | null>(null),
+    [composing, setComposing] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const [directory, setDirectory] = useState<DirectoryPage | null>(null),
     [directoryBusy, setDirectoryBusy] = useState(false),
     [directoryError, setDirectoryError] = useState(''),
     [refresh, setRefresh] = useState(0);
-  const [info, setInfo] = useState<FileInfo | null>(null),
-    [infoError, setInfoError] = useState(''),
-    [infoBusy, setInfoBusy] = useState(false);
-  const [preview, setPreview] = useState<FilePreview | null>(null),
-    [previewError, setPreviewError] = useState(''),
-    [previewBusy, setPreviewBusy] = useState(false);
-  const [context, setContext] = useState<{
-    x: number;
-    y: number;
-    path: string;
-    directory: boolean;
-  } | null>(null);
+  const [context, setContext] = useState<FileMenu | null>(null);
   const [index, setIndex] = useState<FileSearchIndexStatus | null>(null),
     [preparationRequest, setPreparationRequest] = useState(0),
     [grantEpoch, setGrantEpoch] = useState(0);
   const sequence = useRef(0),
     directorySequence = useRef(0),
     input = useRef<HTMLInputElement>(null),
+    results = useRef<HTMLDivElement>(null),
+    breadcrumbs = useRef<HTMLDivElement>(null),
+    scheduledSearch = useRef<(() => void) | null>(null),
+    previousFilter = useRef(filter),
+    arrowSelection = useRef(''),
+    replayTrail = useRef(false),
     authorized = useRef(false),
     loadingMore = useRef(false);
   const mac = state.platform === 'darwin',
@@ -69,22 +100,7 @@ export function FileSearch() {
     canSearch = mac || linux || index?.status === 'ready';
   const preparing = !mac && !linux && (!index || index.status === 'preparing');
   const restoration = useRestoreBarrier();
-  const [restoreWait] = useState(() => {
-    if (
-      !restoration?.initial.directoryTrail ||
-      (restoration.initial.directoryTrail as string[]).length === 0
-    )
-      return null;
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-      resolve = done;
-    });
-    return { promise, resolve };
-  });
-  useEffect(() => {
-    if (restoreWait) restoration?.restores.add(restoreWait.promise);
-    return () => restoreWait?.resolve();
-  }, []);
+  const finishRestore = useRestoreCompletion(browsing ? restoration : null);
 
   const search = async (value: string) => {
     const id = ++sequence.current;
@@ -95,6 +111,7 @@ export function FileSearch() {
       const next = await api('fileSearch', value);
       if (id !== sequence.current) return;
       authorized.current = next.status === 'ready';
+      replayTrail.current = browsing && authorized.current;
       setGrantEpoch((old) => old + 1);
       setResult(next);
       setSelected((old) =>
@@ -114,7 +131,7 @@ export function FileSearch() {
       if (id === sequence.current) {
         setError(errorText(e));
         setResult(null);
-        restoreWait?.resolve();
+        finishRestore.current?.();
       }
     } finally {
       if (id === sequence.current) setBusy(false);
@@ -122,6 +139,12 @@ export function FileSearch() {
   };
   useEffect(() => {
     input.current?.focus();
+    const node = results.current!;
+    const observer = new ResizeObserver(() => {
+      node.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
   }, []);
   useEffect(() => {
     if (mac || linux) return;
@@ -165,169 +188,165 @@ export function FileSearch() {
     setResult(null);
     setError('');
     setBusy(false);
-    if (query.trim() && !canSearch) return;
+    if (composing || (query.trim() && !canSearch)) return;
     let resolve!: () => void;
     const pending = new Promise<void>((done) => {
       resolve = done;
     });
-    const timer = setTimeout(() => {
+    const run = () => {
+      clearTimeout(timer);
+      scheduledSearch.current = null;
       void search(query).finally(resolve);
-    }, 250);
+    };
+    const timer = setTimeout(run, query.trim() ? 180 : 0);
+    scheduledSearch.current = run;
     if (restoration && 'query' in restoration.initial) restoration.restores.add(pending);
     return () => {
       clearTimeout(timer);
+      scheduledSearch.current = null;
       resolve();
+      restoration?.restores.delete(pending);
       sequence.current++;
     };
-  }, [query, scopesKey, canSearch, browsing]);
+  }, [query, scopesKey, canSearch, browsing, composing]);
   useEffect(() => {
-    if (browsing || !mac || !query.trim() || result?.status !== 'indexing') return;
+    if (busy || composing || !mac || !query.trim() || result?.status !== 'indexing') return;
     const timer = setTimeout(() => void search(query), 2000);
     return () => clearTimeout(timer);
-  }, [mac, result, query, browsing]);
+  }, [mac, result, query, composing, busy]);
+  const indexUnavailable = index?.status === 'unavailable' || index?.status === 'unsupported';
+  const searchUnavailable = result?.status === 'unavailable' || result?.status === 'unsupported';
+  const restoreFailed = browsing && result?.status === 'idle';
   useEffect(() => {
-    if (
-      index?.status === 'unavailable' ||
-      result?.status === 'unavailable' ||
-      result?.status === 'unsupported'
-    )
-      restoreWait?.resolve();
-  }, [index, result]);
+    if (indexUnavailable || searchUnavailable || restoreFailed) finishRestore.current?.();
+  }, [indexUnavailable, searchUnavailable, restoreFailed]);
 
   useEffect(() => {
     const id = ++directorySequence.current;
+    const filtering = previousFilter.current !== filter && filter.length > 0;
+    previousFilter.current = filter;
     loadingMore.current = false;
     setDirectory(null);
     setDirectoryError('');
-    if (!browsing || !authorized.current) {
+    if (!browsing || !authorized.current || composing) {
       setDirectoryBusy(false);
+      if (!browsing) finishRestore.current?.();
       return;
     }
     setDirectoryBusy(true);
     const load = async () => {
       try {
-        let page: DirectoryPage | null = null;
-        // Replaying the trail reacquires grants after window handoff.
-        for (let i = 0; i < trail.length; i++) {
-          page = await api('fileBrowse', {
-            path: trail[i],
-            filter: i === trail.length - 1 ? filter : '',
-          });
+        // Only a new search (including handoff) replaces the window's directory grants.
+        const last = trail.length - 1;
+        const fileName = browseSelected.slice(
+          browseSelected.lastIndexOf(mac || linux ? '/' : '\\') + 1,
+        );
+        const selectedMatch = fileName.toLocaleLowerCase().includes(filter.toLocaleLowerCase())
+          ? browseSelected
+          : '';
+        for (let i = replayTrail.current ? 0 : last; i <= last; i++) {
+          const target = i === last ? selectedMatch : trail[i + 1];
+          const request = { path: trail[i], filter: i === last ? filter : '' };
+          const entries: FileResult[] = [];
+          let page = await api('fileBrowse', request);
           if (id !== directorySequence.current) return;
-          const target = i < trail.length - 1 ? trail[i + 1] : browseSelected;
           while (
             target &&
             page.cursor &&
-            !page.items.some((item) => item.path === target) &&
-            !page.ancestors.some((item) => item.path === target)
+            !page.ancestors.some((item) => item.path === target) &&
+            !page.items.some((item) => item.path === target)
           ) {
-            const next: DirectoryPage = await api('fileBrowse', {
-              path: trail[i],
-              filter: i === trail.length - 1 ? filter : '',
-              cursor: page.cursor,
-            });
+            if (i === last) entries.push(...page.items);
+            page = await api('fileBrowse', { ...request, cursor: page.cursor });
             if (id !== directorySequence.current) return;
-            page = { ...next, items: [...page.items, ...next.items] };
+          }
+          if (i === last) {
+            replayTrail.current = false;
+            const items = entries.length
+              ? entries.concat(page.items).sort(compareFileResults)
+              : page.items;
+            setDirectory({ ...page, items });
+            setBrowseSelected((old) => (items.some((item) => item.path === old) ? old : ''));
           }
         }
-        setDirectory(page);
-        setBrowseSelected((old) => (page!.items.some((item) => item.path === old) ? old : ''));
       } catch (e) {
         if (id === directorySequence.current) setDirectoryError(errorText(e));
       } finally {
         if (id === directorySequence.current) {
           setDirectoryBusy(false);
-          restoreWait?.resolve();
+          finishRestore.current?.();
         }
       }
     };
-    const pending = load();
-    if (restoration && 'directoryTrail' in restoration.initial) restoration.restores.add(pending);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (filtering) timer = setTimeout(() => void load(), 100);
+    else void load();
     return () => {
+      clearTimeout(timer);
       directorySequence.current++;
     };
-  }, [trail, filter, grantEpoch, refresh]);
+  }, [trail, filter, grantEpoch, refresh, scopesKey, composing]);
+  useLayoutEffect(() => {
+    const node = breadcrumbs.current;
+    if (node) node.scrollLeft = node.scrollWidth;
+  }, [directory?.path, trail]);
 
   const items = browsing ? directory?.items || [] : result?.items || [],
     activeSelected = browsing ? browseSelected : selected;
-  const current = items.find((item) => item.path === activeSelected);
-  useEffect(() => {
-    let disposed = false;
-    setInfo(null);
-    setInfoError('');
-    setInfoBusy(Boolean(current));
+  const activeIndex = items.findIndex((item) => item.path === activeSelected);
+  const current = items[activeIndex];
+  const target = current && fileTarget(current, mac);
+  const menuTarget = context && fileTarget(context.item, mac);
+  useLayoutEffect(() => {
     if (current)
-      void api('fileInfo', current.path)
-        .then(
-          (next) => {
-            if (!disposed) setInfo(next);
-          },
-          (e) => {
-            if (!disposed) setInfoError(errorText(e));
-          },
-        )
-        .finally(() => {
-          if (!disposed) setInfoBusy(false);
-        });
-    return () => {
-      disposed = true;
-    };
-  }, [current?.path, grantEpoch, refresh]);
+      document.getElementById('file-result-' + activeIndex)?.scrollIntoView({ block: 'nearest' });
+  }, [current, activeIndex]);
   useActionShortcut(() => {
-    if (current)
-      setContext({ x: innerWidth - 230, y: 90, path: current.path, directory: current.directory });
+    if (current) setContext({ x: innerWidth - 230, y: 90, item: current });
   });
-  useEffect(() => {
-    let active = true;
-    setPreview(null);
-    setPreviewError('');
-    setPreviewBusy(!!current && !current.directory);
-    const timer = setTimeout(() => {
-      if (current && !current.directory)
-        void api('filePreview', current.path)
-          .then(
-            (value) => {
-              if (active) setPreview(value);
-            },
-            (error) => {
-              if (active) setPreviewError(errorText(error));
-            },
-          )
-          .finally(() => {
-            if (active) setPreviewBusy(false);
-          });
-    }, 90);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [current?.path, grantEpoch, refresh]);
-  const choose = (file: string) => (browsing ? setBrowseSelected(file) : setSelected(file));
-  const action = async (action: 'open' | 'reveal' | 'copy' | 'download', path?: string) => {
-    try {
-      await api('fileAction', { action, path });
-      if (action === 'copy') toast(t('已复制文件路径'));
-    } catch (e) {
-      toast(errorText(e), true);
-    }
-  };
-  const enter = (file: string) => {
-    setFilter('');
-    setBrowseSelected('');
-    setTrail((old) => (old.includes(file) ? old.slice(0, old.indexOf(file) + 1) : [...old, file]));
-  };
-  const activate = (item: FileResult) => {
-    if (item.directory) enter(item.path);
-    else void action('open', item.path);
-  };
+  const choose = browsing ? setBrowseSelected : setSelected;
+  const action = useCallback(
+    async (action: 'open' | 'reveal' | 'copy' | 'download', path?: string) => {
+      try {
+        await api('fileAction', { action, path });
+        if (action === 'copy') toast(t('已复制文件路径'));
+      } catch (e) {
+        toast(errorText(e), true);
+      }
+    },
+    [toast],
+  );
+  const enter = useCallback(
+    (file: string) => {
+      setFilter('');
+      setBrowseSelected('');
+      setTrail((old) =>
+        old.includes(file) ? old.slice(0, old.indexOf(file) + 1) : [...old, file],
+      );
+      input.current?.focus();
+    },
+    [setFilter, setBrowseSelected, setTrail],
+  );
+  const activate = useCallback(
+    (item: FileResult) => {
+      if (fileTarget(item, mac).browse) enter(item.path);
+      else void action('open', item.path);
+    },
+    [enter, action, mac],
+  );
   const back = () => {
     setTrail([]);
     setFilter('');
     setBrowseSelected('');
+    input.current?.focus();
+  };
+  const searchNow = () => {
+    if (scheduledSearch.current) scheduledSearch.current();
+    else void search(query);
   };
   const retry = () => {
     if (browsing && authorized.current) setRefresh((old) => old + 1);
-    else if (mac) void search(query);
+    else if (canSearch) searchNow();
     else setPreparationRequest((old) => old + 1);
   };
   const more = async () => {
@@ -342,14 +361,10 @@ export function FileSearch() {
         cursor: directory.cursor,
       });
       if (id !== directorySequence.current) return;
-      setDirectory((old) => ({
+      setDirectory({
         ...page,
-        items: [...old!.items, ...page.items].sort(
-          (a, b) =>
-            Number(b.directory) - Number(a.directory) ||
-            a.name.localeCompare(b.name, undefined, { numeric: true }),
-        ),
-      }));
+        items: [...directory.items, ...page.items].sort(compareFileResults),
+      });
       setDirectoryError('');
     } catch (e) {
       if (id === directorySequence.current) setDirectoryError(errorText(e));
@@ -361,8 +376,22 @@ export function FileSearch() {
     }
   };
   const keyboard = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || document.querySelector('[role=menu]'))
+    if (composing || e.nativeEvent.isComposing || e.keyCode === 229 || context) return;
+    if (e.key === 'Enter' && e.repeat) {
+      e.preventDefault();
       return;
+    }
+    if (
+      e.key === 'Enter' &&
+      e.target === input.current &&
+      !browsing &&
+      query.trim() &&
+      scheduledSearch.current
+    ) {
+      e.preventDefault();
+      scheduledSearch.current();
+      return;
+    }
     if (e.altKey && e.key === 'ArrowUp' && directory?.parent) {
       e.preventDefault();
       enter(directory.parent);
@@ -374,16 +403,17 @@ export function FileSearch() {
       back();
       return;
     }
-    if (!items.length) return;
+    if (!items.length || busy) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      const index = items.findIndex((item) => item.path === activeSelected),
-        next =
-          items[Math.min(items.length - 1, Math.max(0, index + (e.key === 'ArrowDown' ? 1 : -1)))];
-      choose(next.path);
-      document
-        .getElementById('file-result-' + items.indexOf(next))
-        ?.scrollIntoView({ block: 'nearest' });
+      const next = Math.min(
+        items.length - 1,
+        Math.max(0, activeIndex + (e.key === 'ArrowDown' ? 1 : -1)),
+      );
+      const row = document.getElementById('file-result-' + next);
+      arrowSelection.current = items[next].path;
+      choose(items[next].path);
+      if ((e.target as HTMLElement).closest('.file-result')) row?.focus({ preventScroll: true });
     }
     if (
       e.key === 'Enter' &&
@@ -394,22 +424,29 @@ export function FileSearch() {
       activate(current);
     }
   };
-  const unavailable =
-    !mac && index?.status === 'unavailable'
-      ? index.message
-      : result?.status === 'unavailable'
-        ? result.message
+  const unavailable = indexUnavailable
+    ? index.message
+    : searchUnavailable
+      ? result.message
+      : restoreFailed
+        ? t('无法恢复此文件夹，请重试或返回搜索')
         : '';
   const scopes = mac ? result?.scopes : index?.scopes || result?.scopes,
     version = index?.version || result?.version;
   const problem = browsing ? directoryError || error || unavailable : unavailable || error;
-  const waiting = browsing ? directoryBusy && !directory : busy;
+  const waiting = browsing
+    ? !directory && (directoryBusy || busy || composing || !authorized.current)
+    : busy || (canSearch && !result && !!query.trim());
+  const searchText = browsing ? filter : query;
+  const setSearchText = browsing ? setFilter : setQuery;
   return (
     <div className="file-search-panel" onKeyDown={keyboard}>
       <div className="file-search-bar">
         <Search size={17} />
         <input
           ref={input}
+          aria-activedescendant={current && !waiting ? 'file-result-' + activeIndex : undefined}
+          aria-controls={items.length && !waiting ? 'file-results' : undefined}
           aria-label={
             browsing
               ? t('筛选当前文件夹')
@@ -423,13 +460,27 @@ export function FileSearch() {
             browsing
               ? t('按名称筛选当前文件夹')
               : mac || linux
-                ? t('搜索文件，支持多关键词、*.pdf 和 ext:pdf')
+                ? t('请输入文件名')
                 : t('搜索文件名或路径，支持 Everything 语法')
           }
           maxLength={1024}
-          value={browsing ? filter : query}
-          onChange={(e) => (browsing ? setFilter(e.target.value) : setQuery(e.target.value))}
+          value={searchText}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
+          onChange={(e) => setSearchText(e.target.value)}
         />
+        {searchText && (
+          <IconButton
+            className="clear-search"
+            title={t('清除搜索')}
+            onClick={() => {
+              setSearchText('');
+              input.current?.focus();
+            }}
+          >
+            <X size={16} />
+          </IconButton>
+        )}
         <IconButton
           title={mac || linux ? t('搜索范围设置') : t('索引范围设置')}
           onClick={() => navigate('settings')}
@@ -439,7 +490,7 @@ export function FileSearch() {
         <IconButton
           title={browsing ? t('刷新文件夹') : t('重新搜索')}
           disabled={busy || directoryBusy || (!browsing && (!query.trim() || !canSearch))}
-          onClick={() => (browsing ? setRefresh((old) => old + 1) : void search(query))}
+          onClick={retry}
         >
           <RefreshCw size={16} />
         </IconButton>
@@ -457,7 +508,7 @@ export function FileSearch() {
           >
             <ArrowUp size={16} />
           </IconButton>
-          <div>
+          <div ref={breadcrumbs}>
             {directory?.ancestors.map((part, i) => (
               <span key={part.path}>
                 {i > 0 && <ChevronRight size={12} />}
@@ -474,7 +525,7 @@ export function FileSearch() {
         </nav>
       )}
       <div className="file-browser-body">
-        <div className="file-results">
+        <div className="file-results" ref={results}>
           {(!browsing || !authorized.current) && preparing ? (
             <IndexPreparation status={index} />
           ) : problem && !directory ? (
@@ -495,45 +546,24 @@ export function FileSearch() {
                   ? t('当前文件夹没有匹配项')
                   : t('此文件夹为空')
                 : result?.message ||
-                  (mac ? t(SPOTLIGHT_IDLE) : t('输入文件名或路径开始搜索，例如 ext:pdf 项目'))}
+                  (result && query.trim()
+                    ? t('没有找到相关文件')
+                    : mac
+                      ? t(SPOTLIGHT_IDLE)
+                      : t('输入文件名或路径开始搜索，例如 ext:pdf 项目'))}
             </Empty>
           ) : (
             <>
-              <div role="listbox" aria-label={browsing ? t('文件夹内容') : t('文件搜索结果')}>
-                {items.map((item, i) => (
-                  <button
-                    id={'file-result-' + i}
-                    role="option"
-                    aria-selected={item.path === activeSelected}
-                    className="file-result"
-                    key={item.path}
-                    onClick={() => choose(item.path)}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      choose(item.path);
-                      setContext({
-                        x: Math.min(event.clientX, innerWidth - 230),
-                        y: Math.min(event.clientY, innerHeight - 200),
-                        path: item.path,
-                        directory: item.directory,
-                      });
-                    }}
-                    onDoubleClick={() => activate(item)}
-                  >
-                    <FileIcon name={item.name} directory={item.directory} />
-                    <span className="file-result-name">
-                      <strong>{item.name}</strong>
-                      <small title={item.path}>
-                        {browsing ? fileKind(item.name, item.directory).label : item.parent}
-                      </small>
-                    </span>
-                    <span className="file-meta">
-                      {item.directory ? t('文件夹') : fileSize(item.size)}
-                      <small>{item.modified.replace('T', ' ').slice(0, 16)}</small>
-                    </span>
-                  </button>
-                ))}
-              </div>
+              <FileResults
+                items={items}
+                activeIndex={activeIndex}
+                browsing={browsing}
+                mac={mac}
+                dateTime={dates.list}
+                choose={choose}
+                activate={activate}
+                setContext={setContext}
+              />
               {directory?.cursor && (
                 <button
                   className="button file-load-more"
@@ -554,77 +584,24 @@ export function FileSearch() {
             </>
           )}
         </div>
-        <aside className="file-info" aria-label={t('文件信息')}>
-          {current ? (
-            <>
-              <FileIcon name={current.name} directory={current.directory} size={38} />
-              <h3>{current.name}</h3>
-              {infoBusy ? (
-                <p role="status">{t('正在读取信息…')}</p>
-              ) : infoError ? (
-                <p role="alert">{infoError}</p>
-              ) : (
-                info && (
-                  <dl>
-                    <dt>{t('类型')}</dt>
-                    <dd>{fileKind(info.name, info.directory).label}</dd>
-                    <dt>{t('完整路径')}</dt>
-                    <dd className="file-info-path">{info.path}</dd>
-                    {!info.directory && (
-                      <>
-                        <dt>{t('大小')}</dt>
-                        <dd>
-                          {fileSize(info.size)}
-                          {info.size !== null && info.size >= 1024
-                            ? t('（{{v0}} 字节）', { v0: info.size.toLocaleString(formatLocale()) })
-                            : ''}
-                        </dd>
-                      </>
-                    )}
-                    <dt>{t('创建时间')}</dt>
-                    <dd>{fileDate(info.created)}</dd>
-                    <dt>{t('修改时间')}</dt>
-                    <dd>{fileDate(info.modified)}</dd>
-                  </dl>
-                )
-              )}
-              {!current.directory && (
-                <div className="file-content-preview" aria-label={t('文件预览')}>
-                  {previewBusy ? (
-                    <p role="status">{t('正在生成预览…')}</p>
-                  ) : previewError ? (
-                    <p role="alert">{previewError}</p>
-                  ) : preview?.kind === 'image' ? (
-                    <img src={preview.data} alt={current.name} />
-                  ) : preview?.kind === 'text' ? (
-                    <>
-                      <pre>{preview.text}</pre>
-                      {preview.truncated && <p>{t('仅预览前 256 KB')}</p>}
-                    </>
-                  ) : preview?.kind === 'unavailable' ? (
-                    <p>{preview.reason}</p>
-                  ) : null}
-                </div>
-              )}
-              <div className="file-info-actions">
-                <button className="button" onClick={() => activate(current)}>
-                  {current.directory ? t('浏览文件夹') : t('打开文件')}
-                </button>
-                <button
-                  className="button"
-                  onClick={() => void action(current.directory ? 'open' : 'reveal', current.path)}
-                >
-                  {t('在{{v0}}中打开', { v0: mac ? 'Finder' : t('资源管理器') })}
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="file-info-placeholder">
-              <Search size={26} />
-              <p>{t('文件信息')}</p>
-            </div>
-          )}
-        </aside>
+        {current && (
+          <FileDetails
+            key={grantEpoch + ':' + current.path}
+            current={current}
+            target={target}
+            dateTime={dates.detail}
+            managerLabel={
+              mac
+                ? target.browse
+                  ? t('在 Finder 中打开')
+                  : t('在 Finder 中显示')
+                : t('在{{v0}}中打开', { v0: linux ? t('文件管理器') : t('资源管理器') })
+            }
+            deferInfo={arrowSelection.current === current.path}
+            activate={activate}
+            action={action}
+          />
+        )}
       </div>
       <footer className="file-search-footer">
         <span title={browsing ? directory?.path : scopes?.join('、')}>
@@ -635,11 +612,13 @@ export function FileSearch() {
                 count: items.length,
               })
             : result?.items.length
-              ? t('{{v0}} 个结果{{v1}}', {
-                  v0: result.items.length,
-                  v1: result.limited ? (linux ? t(' · 部分结果') : t(' · 前 200 项')) : '',
-                  count: result.items.length,
-                })
+              ? result.limited && !linux
+                ? t('显示前 {{v0}} 项', { v0: result.items.length, count: result.items.length })
+                : t('{{v0}} 个结果{{v1}}', {
+                    v0: result.items.length,
+                    v1: result.limited ? t(' · 部分结果') : '',
+                    count: result.items.length,
+                  })
               : linux
                 ? t('Linux · 指定目录搜索')
                 : mac
@@ -648,9 +627,9 @@ export function FileSearch() {
                     ? `Everything ${version}`
                     : t('内置 Everything · 本地索引')}
           {!browsing && scopes?.length
-            ? t(' · {{v0}} 个{{v1}}目录', {
+            ? t(mac || linux ? ' · {{v0}} 个搜索目录' : ' · {{v0}} 个索引目录', {
                 v0: scopes.length,
-                v1: mac || linux ? t('搜索') : t('索引'),
+                count: scopes.length,
               })
             : ''}
           {!browsing && !mac && index?.status === 'ready' ? t(' · 索引已就绪') : ''}
@@ -658,10 +637,7 @@ export function FileSearch() {
         <span className="flex-spacer" />
         {current && (
           <>
-            <IconButton
-              title={current.directory ? t('浏览文件夹') : t('打开文件')}
-              onClick={() => activate(current)}
-            >
+            <IconButton title={target.actionLabel} onClick={() => activate(current)}>
               <ExternalLink size={16} />
             </IconButton>
             <IconButton
@@ -676,28 +652,37 @@ export function FileSearch() {
           </>
         )}
       </footer>
-      {context && (
+      {context && menuTarget && (
         <ActionMenu x={context.x} y={context.y} onClose={() => setContext(null)}>
           <button
             onClick={() => {
-              if (context.directory) enter(context.path);
-              else void action('open', context.path);
+              activate(context.item);
               setContext(null);
             }}
           >
-            {context.directory ? t('浏览文件夹') : t('打开文件')}
+            {menuTarget.actionLabel}
           </button>
+          {context.item.directory && !menuTarget.browse && (
+            <button
+              onClick={() => {
+                enter(context.item.path);
+                setContext(null);
+              }}
+            >
+              {t('显示包内容')}
+            </button>
+          )}
           <button
             onClick={() => {
-              void action('reveal', context.path);
+              void action('reveal', context.item.path);
               setContext(null);
             }}
           >
-            {t('在文件管理器中显示')}
+            {mac ? t('在 Finder 中显示') : t('在文件管理器中显示')}
           </button>
           <button
             onClick={() => {
-              void action('copy', context.path);
+              void action('copy', context.item.path);
               setContext(null);
             }}
           >
@@ -705,8 +690,8 @@ export function FileSearch() {
           </button>
           <button
             onClick={() => {
-              void api('continueResult', { type: 'files', paths: [context.path] }).catch((error) =>
-                toast(errorText(error), true),
+              void api('continueResult', { type: 'files', paths: [context.item.path] }).catch(
+                (error) => toast(errorText(error), true),
               );
               setContext(null);
             }}
@@ -718,10 +703,252 @@ export function FileSearch() {
     </div>
   );
 }
-function fileDate(value: string) {
+
+interface FileActions {
+  browsing: boolean;
+  mac: boolean;
+  dateTime: Intl.DateTimeFormat;
+  choose: (path: string) => void;
+  activate: (item: FileResult) => void;
+  setContext: (menu: FileMenu) => void;
+}
+
+const batchSize = 32;
+interface FileResultsProps extends FileActions {
+  items: FileResult[];
+  activeIndex: number;
+}
+
+function FileResults({ items, activeIndex, ...actions }: FileResultsProps) {
+  const complete = useDeferredValue(true, false);
+  const length = complete
+    ? items.length
+    : Math.min(items.length, Math.max(batchSize, activeIndex + 1));
+  return (
+    <div
+      id="file-results"
+      role="listbox"
+      aria-label={actions.browsing ? t('文件夹内容') : t('文件搜索结果')}
+    >
+      {Array.from({ length: Math.ceil(length / batchSize) }, (_, i) => {
+        const start = i * batchSize;
+        return (
+          <FileBatch
+            key={start}
+            items={items}
+            start={start}
+            activeIndex={activeIndex >= start && activeIndex < start + batchSize ? activeIndex : -1}
+            initial={!start && activeIndex < 0}
+            {...actions}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+const FileBatch = memo(function FileBatch({
+  items,
+  start,
+  activeIndex,
+  initial,
+  ...actions
+}: FileResultsProps & { start: number; initial: boolean }) {
+  return items
+    .slice(start, start + batchSize)
+    .map((item, i) => (
+      <FileRow
+        key={item.path}
+        item={item}
+        index={start + i}
+        selected={start + i === activeIndex}
+        tabStop={start + i === activeIndex || (initial && i === 0)}
+        {...actions}
+      />
+    ));
+});
+
+const FileRow = memo(function FileRow({
+  item,
+  index: i,
+  selected,
+  tabStop,
+  browsing,
+  mac,
+  dateTime,
+  choose,
+  activate,
+  setContext,
+}: FileActions & {
+  item: FileResult;
+  index: number;
+  selected: boolean;
+  tabStop: boolean;
+}) {
+  const type = fileTarget(item, mac);
+  return (
+    <button
+      id={'file-result-' + i}
+      role="option"
+      aria-selected={selected}
+      className="file-result"
+      tabIndex={tabStop ? 0 : -1}
+      onFocus={() => choose(item.path)}
+      onClick={() => choose(item.path)}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        choose(item.path);
+        setContext({
+          x: Math.min(event.clientX, innerWidth - 230),
+          y: Math.min(event.clientY, innerHeight - 200),
+          item,
+        });
+      }}
+      onDoubleClick={() => activate(item)}
+    >
+      <FileIcon type={type} />
+      <span className="file-result-name">
+        <strong title={item.name}>{item.name}</strong>
+        <small title={item.path}>{browsing ? type.label : item.parent}</small>
+      </span>
+      {(!browsing || item.size !== null || item.modified) && (
+        <span className="file-meta">
+          {item.directory ? type.label : fileSize(item.size)}
+          {item.modified && <small>{fileDate(item.modified, dateTime)}</small>}
+        </span>
+      )}
+    </button>
+  );
+});
+
+function FileDetails({
+  current,
+  target,
+  dateTime,
+  managerLabel,
+  deferInfo,
+  activate,
+  action,
+}: {
+  current: FileResult;
+  target: ReturnType<typeof fileTarget>;
+  dateTime: Intl.DateTimeFormat;
+  managerLabel: string;
+  deferInfo: boolean;
+  activate: (item: FileResult) => void;
+  action: (action: 'open' | 'reveal', path: string) => Promise<void>;
+}) {
+  const [info, setInfo] = useState<FileInfo | null>(null),
+    [infoError, setInfoError] = useState('');
+  const [preview, setPreview] = useState<FilePreview | null>(null),
+    [previewError, setPreviewError] = useState('');
+  useEffect(() => {
+    let active = true;
+    const readInfo = () =>
+      void api('fileInfo', current.path).then(
+        (value) => {
+          if (active) setInfo(value);
+        },
+        (error) => {
+          if (active) setInfoError(errorText(error));
+        },
+      );
+    let infoTimer: ReturnType<typeof setTimeout> | undefined;
+    if (deferInfo) infoTimer = setTimeout(readInfo, 60);
+    else readInfo();
+    let previewTimer: ReturnType<typeof setTimeout> | undefined;
+    if (!current.directory)
+      previewTimer = setTimeout(() => {
+        void api('filePreview', current.path).then(
+          (value) => {
+            if (active) setPreview(value);
+          },
+          (error) => {
+            if (active) setPreviewError(errorText(error));
+          },
+        );
+      }, 90);
+    return () => {
+      active = false;
+      clearTimeout(infoTimer);
+      clearTimeout(previewTimer);
+    };
+  }, [current.path, current.directory, deferInfo]);
+  return (
+    <aside className="file-info" aria-label={t('文件信息')}>
+      <div className="file-info-title">
+        <FileIcon type={target} size={28} />
+        <h3>{current.name}</h3>
+      </div>
+      {!info && !infoError ? (
+        <p role="status">{t('正在读取信息…')}</p>
+      ) : infoError ? (
+        <p role="alert">{infoError}</p>
+      ) : (
+        info && (
+          <dl>
+            <dt>{t('类型')}</dt>
+            <dd>{target.label}</dd>
+            <dt>{t('完整路径')}</dt>
+            <dd className="file-info-path">{info.path}</dd>
+            {!info.directory && (
+              <>
+                <dt>{t('大小')}</dt>
+                <dd>
+                  {fileSize(info.size)}
+                  {info.size !== null && info.size >= 1024
+                    ? t('（{{v0}} 字节）', { v0: info.size.toLocaleString(formatLocale()) })
+                    : ''}
+                </dd>
+              </>
+            )}
+            <dt>{t('创建时间')}</dt>
+            <dd>{fileDate(info.created, dateTime)}</dd>
+            <dt>{t('修改时间')}</dt>
+            <dd>{fileDate(info.modified, dateTime)}</dd>
+          </dl>
+        )
+      )}
+      {!current.directory && (
+        <div className="file-content-preview" aria-label={t('文件预览')}>
+          {!preview && !previewError ? (
+            <p role="status">{t('正在生成预览…')}</p>
+          ) : previewError ? (
+            <p role="alert">{previewError}</p>
+          ) : preview?.kind === 'image' ? (
+            <img src={preview.data} alt={current.name} />
+          ) : preview?.kind === 'text' ? (
+            <>
+              <pre>
+                <PreviewText text={preview.text} />
+              </pre>
+              {preview.truncated && <p>{t('仅预览前 256 KB')}</p>}
+            </>
+          ) : preview?.kind === 'unavailable' ? (
+            <p>{preview.reason}</p>
+          ) : null}
+        </div>
+      )}
+      <div className="file-info-actions">
+        <button className="button" onClick={() => activate(current)}>
+          {target.actionLabel}
+        </button>
+        <button
+          className="button"
+          onClick={() => void action(target.browse ? 'open' : 'reveal', current.path)}
+        >
+          {managerLabel}
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+function fileDate(value: string, formatter: Intl.DateTimeFormat) {
   if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(formatLocale());
+  if (!/^\d{4}-\d{2}-\d{2}[T ]/.test(value)) return value;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? value : formatter.format(date);
 }
 
 function IndexPreparation({ status }: { status: FileSearchIndexStatus | null }) {
@@ -742,7 +969,9 @@ function IndexPreparation({ status }: { status: FileSearchIndexStatus | null }) 
         <span>{status?.message || t('正在准备文件索引…')}</span>
         <span className="file-index-detail">
           {t('已等待 {{v0}}', { v0: duration })}
-          {status?.scopes?.length ? t(' · {{v0}} 个索引目录', { v0: status.scopes.length }) : ''}
+          {status?.scopes?.length
+            ? t(' · {{v0}} 个索引目录', { v0: status.scopes.length, count: status.scopes.length })
+            : ''}
         </span>
       </p>
     </div>

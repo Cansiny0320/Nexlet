@@ -6,6 +6,8 @@
 }
 .json-toolbar {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   padding: 7px 10px;
@@ -23,6 +25,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
   border-radius: 4px;
   padding: 6px 11px;
   font-size: 12px;
@@ -33,16 +36,17 @@
   color: var(--blue);
   box-shadow: 0 1px 3px #0001;
 }
-.button.small {
-  min-height: 27px;
+.json-toolbar .button.small {
+  min-height: 32px;
   padding: 3px 10px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .json-order {
   display: flex;
   gap: 4px;
   align-items: center;
-  font-size: 11px;
+  font-size: 12px;
+  cursor: pointer;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -77,7 +81,7 @@
   gap: 7px;
   padding: 0 10px;
   border-bottom: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 .json-pane-heading strong {
@@ -86,7 +90,7 @@
   font-weight: 600;
 }
 .json-pane-heading > button:not(.icon-button) {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--blue);
 }
 .json-pane-heading .icon-button {
@@ -104,61 +108,81 @@
 .json-error {
   padding: 8px 12px;
   font-size: 12px;
-  color: #bd4545;
+  color: var(--danger);
+  overflow-wrap: anywhere;
   background: #d4535310;
   border-bottom: 1px solid #d4535330;
 }
 .json-tree {
   flex: 1;
   overflow: auto;
+  overflow-anchor: none;
   padding: 12px 8px;
   font:
-    12px/1.9 Consolas,
+    13px/1.8 Consolas,
     'SFMono-Regular',
     monospace;
 }
 .json-tree-line {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   white-space: pre;
-  min-height: 22px;
+  width: max-content;
+  min-width: 100%;
 }
-.json-tree-children {
-  margin-left: 19px;
-  padding-left: 2px;
-  border-left: 1px dotted var(--line);
+.json-tree-line:hover {
+  background: var(--hover);
 }
-.json-tree-end {
-  padding-left: 3px;
+.json-tree-indent {
+  flex: none;
+  height: 100%;
+  background: repeating-linear-gradient(
+    to right,
+    transparent 0 9px,
+    var(--line) 9px 10px,
+    transparent 10px 20px
+  );
+}
+.json-pane[aria-busy='true'] :is(.json-tree, .json-editor) {
+  opacity: 0.55;
+  pointer-events: none;
 }
 .json-fold {
-  width: 15px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   color: var(--muted);
 }
+button.json-fold:hover,
+.json-collapsed:hover {
+  background: var(--selected);
+  color: var(--blue);
+}
 .json-key {
   color: var(--text);
 }
 .json-string {
-  color: #328447;
+  color: #196639;
 }
 .json-number {
   color: #5650cf;
 }
 .json-boolean {
-  color: #b87618;
+  color: #844b09;
 }
 .json-null {
-  color: #a5779c;
+  color: #8b5081;
 }
 .json-collapsed {
   color: var(--muted);
   background: var(--hover);
-  font-size: 10px;
+  font-size: 11px;
+  line-height: 18px;
   border-radius: 3px;
   padding: 0 5px;
   margin: 0 3px;
@@ -187,13 +211,13 @@
 }
 .json-diff-head small {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 11px;
 }
 .diff-minus {
-  color: #b3444a;
+  color: var(--danger);
 }
 .diff-plus {
-  color: #218447;
+  color: #207641;
 }
 .diff-inputs {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -208,23 +232,26 @@
   height: 100%;
 }
 .json-merge .cm-mergeViewEditors {
-  height: 100%;
+  min-height: 100%;
+  background: var(--surface);
 }
 .json-merge .cm-mergeViewEditor {
   min-width: 0;
-  height: 100%;
 }
-.json-merge .cm-deletedLine {
-  background: #ffebe9;
+.json-merge .cm-mergeViewEditor + .cm-mergeViewEditor {
+  border-left: 1px solid var(--line);
 }
-.json-merge .cm-insertedLine {
-  background: #dafbe1;
+.json-merge .cm-editor.cm-merge-a .cm-changedLine {
+  background: #fff0ef;
 }
-.json-merge .cm-deletedText {
-  background: #ffc1bc;
+.json-merge .cm-editor.cm-merge-b .cm-changedLine {
+  background: #e5f8eb;
 }
-.json-merge .cm-insertedText {
-  background: #a0e8b7;
+.json-merge .cm-editor.cm-merge-a .cm-changedText {
+  background: #ffdbd6;
+}
+.json-merge .cm-editor.cm-merge-b .cm-changedText {
+  background: #b8f0ca;
 }
 .json-merge .cm-merge-a .cm-changedLineGutter {
   background: #d86363;
@@ -240,7 +267,7 @@
   border-top: 1px solid var(--line);
   padding: 5px 12px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .json-status > span:first-child,
 .json-status button {
@@ -251,23 +278,30 @@
 .json-status button {
   color: var(--blue);
 }
-:root[data-theme='dark'] .json-string {
-  color: #8bc79b;
+:root[data-theme='dark'] .json-string,
+:root[data-theme='dark'] .diff-plus {
+  color: #91d5a5;
+}
+:root[data-theme='dark'] .json-boolean {
+  color: #f0be78;
+}
+:root[data-theme='dark'] .json-null {
+  color: #dbacd4;
 }
 :root[data-theme='dark'] .json-number {
-  color: #aaa0ff;
+  color: #beb7ff;
 }
-:root[data-theme='dark'] .json-merge .cm-deletedLine {
-  background: #60232a66;
+:root[data-theme='dark'] .json-merge .cm-merge-a .cm-changedLine {
+  background: #402d36;
 }
-:root[data-theme='dark'] .json-merge .cm-insertedLine {
-  background: #154c2966;
+:root[data-theme='dark'] .json-merge .cm-merge-b .cm-changedLine {
+  background: #253a32;
 }
-:root[data-theme='dark'] .json-merge .cm-deletedText {
-  background: #962a3f66;
+:root[data-theme='dark'] .json-merge .cm-merge-a .cm-changedText {
+  background: #663342;
 }
-:root[data-theme='dark'] .json-merge .cm-insertedText {
-  background: #267b4566;
+:root[data-theme='dark'] .json-merge .cm-merge-b .cm-changedText {
+  background: #215340;
 }
 @media (max-width: 700px) {
   .json-pane-heading {
@@ -282,9 +316,6 @@
   }
   .json-tabs button {
     padding: 6px 8px;
-  }
-  .json-diff-head small {
-    font-size: 9px;
   }
   .json-diff-head > span {
     padding: 8px;

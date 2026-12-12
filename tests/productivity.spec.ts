@@ -49,6 +49,7 @@ async function open(view: string, payload?: string) {
 }
 test('切换恢复输入、输出和选项，新输入明确替换旧草稿', async () => {
   await open('encoding');
+  await expect(page.getByLabel('工具输入', { exact: true })).toBeFocused();
   await page.getByLabel('工具输入', { exact: true }).fill('你好');
   await page.getByRole('button', { name: '编码', exact: true }).click();
   await expect(page.getByLabel('工具结果', { exact: true })).toHaveValue('5L2g5aW9');
@@ -59,6 +60,51 @@ test('切换恢复输入、输出和选项，新输入明确替换旧草稿', as
   await open('encoding', 'new');
   await expect(page.getByLabel('工具输入', { exact: true })).toHaveValue('new');
   await expect(page.getByLabel('工具结果', { exact: true })).toHaveValue('');
+});
+test('切换工具复用已完成的自动保存，新输入在切换时立即保存', async () => {
+  await app.evaluate(() => {
+    const host = (globalThis as any).__nexlet;
+    const save = host.drafts.save.bind(host.drafts);
+    host.savedInputs = [];
+    host.drafts.save = (key: string, state: { values: { input: string } }) => {
+      if (key === 'main:encoding') host.savedInputs.push(state.values.input);
+      save(key, state);
+    };
+  });
+  const writes = () => app.evaluate(() => (globalThis as any).__nexlet.savedInputs as string[]);
+  await open('encoding', '首次输入');
+  await expect.poll(writes).toEqual(['首次输入']);
+  await open('clipboard');
+  expect(await writes()).toEqual(['首次输入']);
+  await open('encoding');
+  const input = page.getByLabel('工具输入', { exact: true });
+  await expect(input).toHaveValue('首次输入');
+  await input.fill('最后一次输入');
+  await open('clipboard');
+  await open('encoding');
+  await expect(input).toHaveValue('最后一次输入');
+});
+test('编辑后立即清除旧的编码结果，解码出错后可以直接更正', async () => {
+  const text = 'Nexlet · 工具🙂';
+  const encoded = Buffer.from(text).toString('base64');
+  await open('encoding', text);
+  const input = page.getByLabel('工具输入', { exact: true });
+  const result = page.getByLabel('工具结果', { exact: true });
+  const decode = page.getByRole('button', { name: '解码', exact: true });
+  await page.getByRole('button', { name: '编码', exact: true }).click();
+  await expect(result).toHaveValue(encoded);
+  await input.fill('^%%%');
+  await expect(result).toHaveValue('');
+  await expect(page.getByRole('button', { name: '复制结果', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '继续处理', exact: true })).toBeDisabled();
+  await decode.click();
+  await expect(page.getByRole('alert')).toContainText('Base64');
+  await expect(input).toHaveAttribute('aria-invalid', 'true');
+  await expect(result).toHaveValue('');
+  await input.fill(encoded.slice(0, 3) + '\n' + encoded.slice(3));
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await decode.click();
+  await expect(result).toHaveValue(text);
 });
 test('Base64 结果进入 JSON，返回仍保留原转换结果', async () => {
   await open('encoding', 'eyJ2YWx1ZSI6MX0=');
@@ -99,6 +145,13 @@ test('快捷短语保存、变量预览与稳定指令入口', async () => {
   await page.getByRole('button', { name: '预览变量', exact: true }).click();
   await expect(page.getByLabel('短语预览', { exact: true })).toHaveValue('你好，小陈！');
   await page.getByRole('button', { name: '保存短语', exact: true }).click();
+  const filter = page.getByLabel('搜索短语', { exact: true });
+  await filter.fill('不存在的短语');
+  await expect(page.getByText('没有匹配的短语')).toBeVisible();
+  await filter.fill('你好');
+  await expect(page.locator('.productivity-list .active')).toContainText('问候');
+  await expect(page.getByLabel('短语预览', { exact: true })).toHaveValue('你好，小陈！');
+  await filter.clear();
   await expect(page.locator('.productivity-list')).toContainText('问候');
   const state = await page.evaluate(() => window.nexlet.call('state'));
   expect(state.commands.find((command) => command.name === '问候')?.id).toMatch(/^snippet:/);

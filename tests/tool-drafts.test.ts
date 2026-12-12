@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ToolDrafts } from '../src/main/tool-drafts';
 
 describe('tool drafts', () => {
@@ -48,6 +48,44 @@ describe('tool drafts', () => {
     expect(() => drafts.save('main:json', ['invalid'])).toThrow();
     expect(() => drafts.save('main:json', { input: 'x'.repeat(4_000_001) })).toThrow();
     expect(drafts.read('main:json')?.input).toBe('valid');
+  });
+  it('内容相同的草稿和独立窗口编辑不重复写入，主窗口顺序和淘汰仍可恢复', () => {
+    const { store, enable } = fixture();
+    enable();
+    const write = vi.spyOn(store, 'set');
+    const drafts = new ToolDrafts(store);
+    const value = { values: { input: '旧草稿' } };
+    drafts.save('main:json', value);
+    drafts.save('main:json', structuredClone(value));
+    drafts.save('window:1:json', { values: { input: '独立窗口' } });
+    expect(write).toHaveBeenCalledTimes(1);
+    value.values.input = '新草稿';
+    expect(drafts.read('main:json')).toEqual({ values: { input: '旧草稿' } });
+    drafts.save('main:json', value);
+    drafts.save('main:encoding', { mode: 'base64' });
+    drafts.save('main:json', value);
+    expect(Object.keys(store.get('tool-drafts', {}))).toEqual(['main:encoding', 'main:json']);
+    for (let i = 2; i <= 40; i++) drafts.save('window:' + i + ':json', { i });
+    const restarted = new ToolDrafts(store);
+    expect(restarted.read('main:json')).toEqual(value);
+    expect(restarted.read('main:encoding')).toBeNull();
+  });
+  it('持久化失败后可以用相同内容重试，关闭恢复会清除磁盘快照', () => {
+    const { store, enable } = fixture();
+    enable();
+    const drafts = new ToolDrafts(store);
+    const write = vi.spyOn(store, 'set');
+    drafts.save('main:json', { input: 'a' });
+    write.mockImplementationOnce(() => {
+      throw Error('写入失败');
+    });
+    expect(() => drafts.save('main:json', { input: 'b' })).toThrow('写入失败');
+    drafts.save('main:json', { input: 'b' });
+    expect(new ToolDrafts(store).read('main:json')).toEqual({ input: 'b' });
+    vi.spyOn(store, 'settings').mockReturnValue({ restoreToolSessions: false });
+    drafts.persist();
+    expect(store.get('tool-drafts', null)).toEqual({});
+    expect(drafts.read('main:json')).toEqual({ input: 'b' });
   });
 });
 

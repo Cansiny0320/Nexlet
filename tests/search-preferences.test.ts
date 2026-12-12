@@ -34,6 +34,35 @@ it('高亮支持原文、拼音和 Unicode，不插入 HTML', () => {
   expect(highlightRanges('计算稿纸', 'jsgz')).toEqual([[0, 4]]);
   expect(highlightRanges('JSON Tools', 'json')).toEqual([[0, 4]]);
   expect(highlightRanges('计算稿纸', '稿纸')).toEqual([[2, 4]]);
+  expect(highlightRanges('JSON JSON', 'js json on')).toEqual([
+    [0, 4],
+    [5, 9],
+  ]);
+  expect(highlightRanges('Text Handler', 'text '.repeat(100_000))).toEqual([[0, 4]]);
+  expect(highlightRanges('Chrome Browser', 'chorme')).toEqual([[0, 14]]);
+});
+it('多词检索按最弱匹配分级，再按关键词顺序、最近使用和偏好排序', () => {
+  const commands = [
+    command('fuzzy', 'Chorme Browser', ['tools']),
+    command('partial', 'My Chrome', ['tools']),
+    command('prefix', 'Chrome Browser', ['tools']),
+    command('alias', 'Browser', ['chrome', 'tools']),
+    command('exact', 'Chrome', ['tools']),
+    command('missing', 'Chrome'),
+  ];
+  const ids = (limit: number, preferences: Record<string, number>) =>
+    searchCommands(commands, '  CHROME   tools ', ['prefix', 'fuzzy'], limit, preferences).map(
+      (item) => item.id,
+    );
+  expect(ids(60, { fuzzy: 80, prefix: 80 })).toEqual([
+    'exact',
+    'alias',
+    'prefix',
+    'partial',
+    'fuzzy',
+  ]);
+  expect(ids(2, { alias: 80 })).toEqual(['alias', 'exact']);
+  expect(ids(0, {})).toEqual([]);
 });
 it('仅学习普通输入的已匹配指令，不保存粘贴、结果正文或 URL，允许清除', () => {
   const data = new Map<string, unknown>();

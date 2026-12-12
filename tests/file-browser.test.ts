@@ -18,6 +18,19 @@ afterEach(async () => {
 });
 
 describe('authorized file browsing', () => {
+  it('orders directories first and compares numeric file names naturally', async () => {
+    await mkdir(path.join(root, 'z'));
+    await writeFile(path.join(root, 'part-10.json'), '');
+    await writeFile(path.join(root, 'part-2.json'), '');
+    const page = await browser.browse(1, root);
+    expect(page.items.map((item) => item.name)).toEqual([
+      'child',
+      'z',
+      'part-2.json',
+      'part-10.json',
+      'report.pdf',
+    ]);
+  });
   it('denies arbitrary paths and grants only this window its directory children and parents', async () => {
     await expect(browser.browse(2, root)).rejects.toThrow('当前');
     await expect(browser.info(1, path.join(root, 'report.pdf'))).rejects.toThrow('当前');

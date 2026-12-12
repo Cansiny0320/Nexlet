@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, MoreHorizontal } from 'lucide-react';
 import { t } from '../shared/i18n';
 import type { ToolResult } from '../shared/launch';
@@ -10,6 +10,9 @@ export function useActionShortcut(open: () => void) {
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.key.toLowerCase() !== 'k' ||
         event.isComposing ||
         event.keyCode === 229 ||
         event.repeat ||
@@ -17,10 +20,8 @@ export function useActionShortcut(open: () => void) {
         document.querySelector('.modal-backdrop,dialog[open],[role="menu"]')
       )
         return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !event.altKey) {
-        event.preventDefault();
-        latest.current();
-      }
+      event.preventDefault();
+      latest.current();
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
@@ -40,8 +41,8 @@ export function ActionMenu({
   const ref = useRef<HTMLDivElement>(null),
     close = useRef(onClose);
   close.current = onClose;
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
     const element = ref.current!;
     const buttons = () => [...element.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
     element.querySelectorAll('button').forEach((button) => button.setAttribute('role', 'menuitem'));
@@ -77,7 +78,8 @@ export function ActionMenu({
     return () => {
       window.removeEventListener('pointerdown', outside);
       window.removeEventListener('keydown', key, true);
-      if (previous?.isConnected) previous.focus();
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true });
     };
   }, []);
   return (
@@ -137,14 +139,21 @@ export function ResultActions({
         setMenu({ x: event.clientX, y: event.clientY });
       }}
     >
-      <button className="button" disabled={!valid} onClick={() => void run('continue')}>
+      <button
+        className="button"
+        disabled={!valid}
+        aria-label={t('继续处理')}
+        title={t('继续处理')}
+        onClick={() => void run('continue')}
+      >
         <ArrowRight size={15} />
-        {t('继续处理')}
+        <span>{t('继续处理')}</span>
       </button>
       <button
         className="button"
         disabled={!valid}
         aria-label={t('结果动作')}
+        title={t('结果动作')}
         onClick={(event) => {
           const box = event.currentTarget.getBoundingClientRect();
           setMenu({ x: box.right - 220, y: box.bottom });

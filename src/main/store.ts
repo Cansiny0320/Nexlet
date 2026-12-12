@@ -1,11 +1,14 @@
 import { formatLocale, t } from '../shared/i18n';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { mkdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_SETTINGS, type Settings, type ClipItem, type Scratchpad } from '../shared/types';
 import {
   CLIP_PAGE_SIZE,
+  CLIP_SUMMARY_LIMIT,
+  clipPreview,
+  clipTextLength,
   type ClipIndex,
   type ClipPage,
   type ClipSummary,
@@ -14,6 +17,10 @@ import {
 export class Store {
   readonly db: DatabaseSync;
   readonly images: string;
+  private readonly readClip: StatementSync;
+  private readonly readPlainClip: StatementSync;
+  private readonly writeSummary: StatementSync;
+  private backfillThrough: number | null = null;
   queryIsCurrent: (() => boolean) | undefined;
   constructor(readonly directory: string) {
     mkdirSync(directory, { recursive: true });
@@ -40,13 +47,18 @@ export class Store {
         UPDATE clip_revision SET revision=revision+1;
       END;
     `);
+    this.readClip = this.db.prepare('SELECT data FROM clips WHERE id=?');
+    this.readPlainClip = this.db.prepare(
+      `SELECT CASE WHEN d.kind='text' AND d.summary ->> '$.hasHtml' IS NULL THEN c.data
+         ELSE json_remove(c.data,'$.html','$.ocrText','$.thumbnail') END AS data
+       FROM clips c LEFT JOIN clip_cache d ON d.id=c.id WHERE c.id=?`,
+    );
+    this.writeSummary = this.db.prepare(
+      'INSERT OR REPLACE INTO clip_cache(id,kind,search,summary) VALUES(?,?,?,?)',
+    );
     // SQLite lower() is ASCII-only. Preserve the existing JS Unicode search semantics.
     this.db.function('nexlet_contains', { deterministic: true }, (value, query) =>
       Number(typeof value === 'string' && value.toLowerCase().includes(String(query))),
-    );
-    // Case folding is persisted; reuse the original JS substring semantics directly.
-    this.db.function('nexlet_cached_contains', { deterministic: true }, (value, query) =>
-      Number(typeof value === 'string' && value.includes(String(query))),
     );
     this.db.function('nexlet_query_active', () => {
       if (this.queryIsCurrent && !this.queryIsCurrent()) throw Error('Clipboard query superseded');
@@ -60,35 +72,48 @@ export class Store {
       }
     ).revision;
   }
+  private withClipTransaction<T>(write: () => T): T {
+    if (this.db.isTransaction) return write();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = write();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
   private cacheClip(item: ClipItem): ClipSummary {
     const { hash: _, text, html, ocrText, ...rest } = item;
-    let textLength = 0;
-    for (const _ of text) textLength++;
+    const searchable = text + '\n' + (ocrText || '');
     const summary = {
       ...rest,
-      text: (ocrText ? text + '\n' + ocrText : text).slice(0, 600),
-      textLength,
+      text: clipPreview(ocrText ? searchable : text, CLIP_SUMMARY_LIMIT),
+      textLength: clipTextLength(text),
       ...(html ? { hasHtml: true } : {}),
       ...(ocrText ? { hasOcr: true } : {}),
     };
-    this.db
-      .prepare('INSERT OR REPLACE INTO clip_cache(id,kind,search,summary) VALUES(?,?,?,?)')
-      .run(
-        item.id,
-        item.kind,
-        (text + '\n' + (ocrText || '')).toLowerCase(),
-        JSON.stringify(summary),
-      );
+    this.writeSummary.run(item.id, item.kind, searchable.toLowerCase(), JSON.stringify(summary));
     return summary;
   }
   /** Small batches run in the clipboard Worker; page reads fill their own missing rows first. */
   backfillClips(limit = 8): number {
-    const rows = this.db
-      .prepare(
-        'SELECT c.data FROM clips c LEFT JOIN clip_cache d ON d.id=c.id WHERE d.id IS NULL ORDER BY c.created DESC LIMIT ?',
-      )
-      .all(limit) as { data: string }[];
-    for (const row of rows) this.cacheClip(JSON.parse(row.data) as ClipItem);
+    const pending = this.db.prepare(
+      `SELECT c.created,c.data FROM clips c LEFT JOIN clip_cache d ON d.id=c.id
+       WHERE c.created<=COALESCE(?,(SELECT MAX(created) FROM clips)) AND d.id IS NULL
+       ORDER BY c.created DESC LIMIT ?`,
+    );
+    const read = (through: number | null) =>
+      pending.all(through, limit) as { created: number; data: string }[];
+    const rows = this.withClipTransaction(() => {
+      let batch = read(this.backfillThrough);
+      // Recheck newer legacy writes after the descending scan. Tied timestamps stay eligible.
+      if (!batch.length && this.backfillThrough !== null) batch = read(null);
+      for (const row of batch) this.cacheClip(JSON.parse(row.data) as ClipItem);
+      return batch;
+    });
+    this.backfillThrough = rows.length === limit ? (rows.at(-1)?.created ?? null) : null;
     return rows.length;
   }
   get<T>(key: string, fallback: T): T {
@@ -151,8 +176,12 @@ export class Store {
     }
     const q = query.trim().toLowerCase();
     if (q) {
+      // Cached strings are already case-folded. Match UTF-8 bytes without transferring each full text to JS.
       where.push(
-        "nexlet_query_active() AND CASE WHEN d.id IS NULL THEN nexlet_contains(json_extract((SELECT data FROM clips WHERE id=c.id),'$.text') || char(10) || COALESCE(json_extract((SELECT data FROM clips WHERE id=c.id),'$.ocrText'),''),?) ELSE nexlet_cached_contains(d.search,?) END",
+        `nexlet_query_active() AND CASE WHEN d.id IS NULL THEN
+          nexlet_contains(json_extract((SELECT data FROM clips WHERE id=c.id),'$.text') || char(10) ||
+            COALESCE(json_extract((SELECT data FROM clips WHERE id=c.id),'$.ocrText'),''),?)
+        ELSE instr(CAST(d.search AS BLOB),CAST(? AS BLOB))>0 END`,
       );
       values.push(q, q);
     }
@@ -160,11 +189,11 @@ export class Store {
       where.push(board.length ? `c.id IN (${board.map(() => '?').join(',')})` : '0');
       values.push(...board);
     }
-    const rows = this.db
-      .prepare(
-        `SELECT c.id FROM (SELECT id,favorite,created FROM clips ORDER BY created DESC LIMIT 10000) c LEFT JOIN clip_cache d ON d.id=c.id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY c.created DESC`,
-      )
-      .all(...values) as { id: string }[];
+    const sql = where.length
+      ? `SELECT c.id FROM (SELECT id,favorite,created FROM clips ORDER BY created DESC LIMIT 10000) c
+         LEFT JOIN clip_cache d ON d.id=c.id WHERE ${where.join(' AND ')} ORDER BY c.created DESC`
+      : 'SELECT id FROM clips ORDER BY created DESC LIMIT 10000';
+    const rows = this.db.prepare(sql).all(...values) as { id: string }[];
     return { ids: rows.map((row) => row.id), revision: this.clipRevision };
   }
   clipPage(ids: string[], revision: number): ClipPage {
@@ -201,10 +230,9 @@ export class Store {
           (!q || (i.text + '\n' + (i.ocrText || '')).toLowerCase().includes(q)),
       );
   }
-  clip(id: string): ClipItem | undefined {
-    const row = this.db.prepare('SELECT data FROM clips WHERE id=?').get(id) as
-      | { data: string }
-      | undefined;
+  clip(id: string, format: 'full' | 'plain' = 'full'): ClipItem | undefined {
+    const read = format === 'plain' ? this.readPlainClip : this.readClip;
+    const row = read.get(id) as { data: string } | undefined;
     return row ? JSON.parse(row.data) : undefined;
   }
   private nextClipTime(time = Date.now()): number {
@@ -214,44 +242,63 @@ export class Store {
     return Math.max(time, (latest.created ?? 0) + 1);
   }
   touchClips(ids: string[]): void {
-    let time = this.nextClipTime();
-    const update = this.db.prepare('UPDATE clips SET created=?,data=? WHERE id=?');
-    // Reverse iteration keeps a merged selection in its original paste order.
-    for (const id of [...new Set(ids)].reverse()) {
-      const item = this.clip(id);
-      if (!item) continue;
-      item.createdAt = time++;
-      update.run(item.createdAt, JSON.stringify(item), id);
-      this.cacheClip(item);
-    }
+    if (!ids.length) return;
+    this.withClipTransaction(() => {
+      let time = this.nextClipTime();
+      const update = this.db.prepare('UPDATE clips SET created=?,data=? WHERE id=?');
+      // Reverse iteration keeps a merged selection in its original paste order.
+      for (const id of [...new Set(ids)].reverse()) {
+        const item = this.clip(id);
+        if (!item) continue;
+        item.createdAt = time++;
+        update.run(item.createdAt, JSON.stringify(item), id);
+        this.cacheClip(item);
+      }
+    });
   }
   hasClipHash(hash: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM clips WHERE hash=?').get(hash);
   }
-  favorite(id: string, value: boolean): void {
-    const item = this.clip(id);
-    if (!item) throw new Error(t('记录已不存在'));
-    item.favorite = value;
-    this.db
-      .prepare('UPDATE clips SET favorite=?,data=? WHERE id=?')
-      .run(Number(value), JSON.stringify(item), id);
-    this.cacheClip(item);
+  favorite(selection: string | string[], value: boolean): void {
+    const ids = typeof selection === 'string' ? [selection] : selection;
+    if (!ids.length) return;
+    this.withClipTransaction(() => {
+      const update = this.db.prepare('UPDATE clips SET favorite=?,data=? WHERE id=?');
+      for (const id of ids) {
+        const item = this.clip(id);
+        if (!item) throw new Error(t('记录已不存在'));
+        item.favorite = value;
+        update.run(Number(value), JSON.stringify(item), id);
+        this.cacheClip(item);
+      }
+    });
   }
   deleteClips(ids: string[]): void {
-    for (const id of ids) {
-      const item = this.clip(id);
-      if (!item) continue;
-      this.db.prepare('DELETE FROM clips WHERE id=?').run(id);
-      if (
-        item.imagePath &&
-        path.dirname(path.resolve(item.imagePath)) === path.resolve(this.images)
-      ) {
-        try {
-          unlinkSync(item.imagePath);
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
-            console.warn(t('图片清理失败'), (e as Error).message);
-        }
+    if (!ids.length) return;
+    const images = this.withClipTransaction(() => {
+      const deleted = this.db
+        .prepare(
+          `DELETE FROM clips WHERE id IN (SELECT value FROM json_each(?))
+         RETURNING data -> '$.imagePath' AS image`,
+        )
+        .all(JSON.stringify(ids)) as { image: string | null }[];
+      const directory = path.resolve(this.images);
+      const paths: string[] = [];
+      for (const { image } of deleted) {
+        if (!image) continue;
+        const file: unknown = JSON.parse(image);
+        if (typeof file !== 'string' || !file) continue;
+        const resolved = path.resolve(file);
+        if (path.dirname(resolved) === directory) paths.push(resolved);
+      }
+      return paths;
+    });
+    for (const image of images) {
+      try {
+        unlinkSync(image);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
+          console.warn(t('图片清理失败'), (e as Error).message);
       }
     }
   }

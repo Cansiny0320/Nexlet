@@ -178,12 +178,13 @@ export class ClipboardService {
     return item;
   }
   async copy(ids: string[], plain = false): Promise<void> {
-    const items = await Promise.all(ids.map((id) => this.store.clip(id)));
+    const format = plain || ids.length > 1 ? 'plain' : 'full';
+    const items = await Promise.all(ids.map((id) => this.store.clip(id, format)));
     if (!items.length || items.some((i) => !i)) throw new Error(t('请选择仍存在的记录'));
     const selected = items as ClipItem[];
     if (selected.every((i) => i.kind === 'text')) {
       const text = selected.map((i) => i.text).join('\n');
-      const html = !plain && selected.length === 1 ? selected[0].html : undefined;
+      const html = format === 'full' ? selected[0].html : undefined;
       if (html)
         await clipboard.write([
           new ElectronClipboardItem({

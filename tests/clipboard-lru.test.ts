@@ -85,6 +85,52 @@ it.each(['text', 'image', 'files'] as const)(
   },
 );
 
+it('复制长记录时保留完整正文和预览边界处的 Unicode 字符', async () => {
+  const text = 'x'.repeat(599) + '🙂' + 'y'.repeat(199398) + '👍全文';
+  store.addClip(clip('long', 100, { text }));
+  await service().copy(['long']);
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+});
+
+it('合并复制和纯文本复制只读取正文，之后单条复制仍使用原始 HTML', async () => {
+  const text = '首行\0🙂\n' + '片段'.repeat(700) + '结尾',
+    html = '<p>' + '富文本'.repeat(20000) + '</p>';
+  store.addClip(clip('rich', 100, { text, html }));
+  store.addClip(clip('other', 200));
+  for (const cached of [true, false]) {
+    if (!cached) store.db.exec('DELETE FROM clip_cache');
+    const plain = store.clip('rich', 'plain');
+    expect(plain?.text).toBe(text);
+    expect(plain).not.toHaveProperty('html');
+  }
+  const clips = service();
+  await clips.copy(['rich'], true);
+  expect(writeText).toHaveBeenLastCalledWith(text);
+  await clips.copy(['other', 'rich', 'other']);
+  expect(writeText).toHaveBeenLastCalledWith('other\n' + text + '\nother');
+  expect(store.clipIndex().ids).toEqual(['other', 'rich']);
+  expect(write).not.toHaveBeenCalled();
+  await clips.copy(['rich']);
+  expect(write).toHaveBeenCalledOnce();
+  expect(store.clip('rich')).toMatchObject({ text, html });
+});
+
+it('合并复制文件按选择顺序去重，部分记录已删除时不改写剪贴板', async () => {
+  const first = path.join(directory, '一.txt'),
+    second = path.join(directory, '二.txt');
+  writeFileSync(first, '1');
+  writeFileSync(second, '2');
+  store.addClip(clip('a', 100, { kind: 'files', files: [first, second] }));
+  store.addClip(clip('b', 200, { kind: 'files', files: [second] }));
+  const clips = service();
+  await clips.copy(['b', 'a']);
+  expect(writeFiles).toHaveBeenCalledExactlyOnceWith([second, first]);
+  store.deleteClips(['b']);
+  await expect(clips.copy(['b', 'a'])).rejects.toThrow();
+  expect(writeFiles).toHaveBeenCalledOnce();
+  expect(writeText).not.toHaveBeenCalled();
+});
+
 it('batch reuse preserves selection order and repeated reuse in the same millisecond remains LRU', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(1000);
   store.addClip(clip('a', 100));

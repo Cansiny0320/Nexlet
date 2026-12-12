@@ -1,14 +1,14 @@
 import { formatLocale, t } from '../shared/i18n';
-import { useToolState, useRestoreBarrier } from './tool-session';
+import { useToolState } from './tool-session';
+import { JsonTree } from './JsonTree';
+import type { JsonExpansion } from './json-tree';
 import { ResultActions } from './ActionMenu';
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   Copy,
   Minimize2,
   Maximize2,
   ArrowLeftRight,
-  ChevronRight,
-  ChevronDown,
   ArrowDown,
   Braces,
   Code2,
@@ -18,22 +18,33 @@ import {
 import { EditorView, basicSetup } from 'codemirror';
 import { Compartment, EditorState } from '@codemirror/state';
 import { json } from '@codemirror/lang-json';
-import { foldAll, unfoldAll } from '@codemirror/language';
+import { foldAll, unfoldAll, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { tags } from '@lezer/highlight';
 import { MergeView, goToNextChunk } from '@codemirror/merge';
 import {
-  formatJson,
+  formatJsonDocument,
   normalizeJson,
   parseJson,
   JSON_LIMIT,
-  type JsonNode,
+  JsonSyntaxError,
 } from '../shared/json-tools';
 import { api, useApp, errorText, IconButton } from './common';
 import './json.css';
 
+const jsonHighlighting = syntaxHighlighting(
+  HighlightStyle.define([
+    { tag: tags.propertyName, class: 'json-key' },
+    { tag: tags.string, class: 'json-string' },
+    { tag: tags.number, class: 'json-number' },
+    { tag: tags.bool, class: 'json-boolean' },
+    { tag: tags.null, class: 'json-null' },
+  ]),
+);
 const editorTheme = EditorView.theme({
   '&': {
     height: '100%',
-    fontSize: '12px',
+    fontSize: '13px',
+    lineHeight: '1.65',
     color: 'var(--text)',
     backgroundColor: 'var(--surface)',
   },
@@ -45,7 +56,10 @@ const editorTheme = EditorView.theme({
     border: 'none',
     minWidth: '35px',
   },
-  '.cm-activeLine,.cm-activeLineGutter': { backgroundColor: 'var(--selected)' },
+  '.cm-activeLine,.cm-activeLineGutter': { backgroundColor: 'transparent' },
+  '&.cm-focused .cm-activeLine, &.cm-focused .cm-activeLineGutter': {
+    backgroundColor: 'color-mix(in srgb, var(--selected) 65%, transparent)',
+  },
   '.cm-selectionBackground': { backgroundColor: '#a7c7fa55 !important' },
   '&.cm-focused': { outline: 'none' },
   '.cm-cursor': { borderLeftColor: 'var(--text)' },
@@ -59,7 +73,7 @@ function JsonEditor({
   editorRef,
 }: {
   value: string;
-  onChange?: (value: string) => void;
+  onChange?: (value: string, transferred: boolean) => void;
   label: string;
   readOnly?: boolean;
   editorRef?: React.RefObject<EditorView | null>;
@@ -67,6 +81,7 @@ function JsonEditor({
   const { toast } = useApp();
   const parent = useRef<HTMLDivElement>(null),
     view = useRef<EditorView | null>(null),
+    displayed = useRef(value),
     change = useRef(onChange);
   change.current = onChange;
   const labelConfig = useRef(new Compartment());
@@ -77,24 +92,34 @@ function JsonEditor({
       extensions: [
         basicSetup,
         json(),
+        jsonHighlighting,
+        EditorView.lineWrapping,
         editorTheme,
         labelConfig.current.of(EditorView.contentAttributes.of({ 'aria-label': label })),
         EditorState.readOnly.of(readOnly),
         EditorView.editable.of(!readOnly),
         EditorState.transactionFilter.of((tr) => {
-          if (tr.newDoc.length > JSON_LIMIT) {
+          if (!readOnly && tr.newDoc.length > JSON_LIMIT) {
             queueMicrotask(() => toast(t('JSON 最多支持 50 万字符，请缩小内容后重试'), true));
             return [];
           }
           return tr;
         }),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) change.current?.(update.state.doc.toString());
+          if (!update.docChanged || !change.current) return;
+          const text = update.state.doc.toString();
+          if (displayed.current === text) return;
+          displayed.current = text;
+          const transferred = update.transactions.some(
+            (tr) => tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop'),
+          );
+          change.current(text, transferred);
         }),
       ],
     });
     view.current = instance;
     if (editorRef) editorRef.current = instance;
+    if (!readOnly && !value && document.activeElement === document.body) instance.focus();
     return () => {
       instance.destroy();
       view.current = null;
@@ -110,91 +135,24 @@ function JsonEditor({
   }, [label]);
   useEffect(() => {
     const instance = view.current;
-    if (instance && instance.state.doc.toString() !== value)
+    if (instance && displayed.current !== value) {
+      displayed.current = value;
       instance.dispatch({ changes: { from: 0, to: instance.state.doc.length, insert: value } });
+    }
   }, [value]);
   return <div ref={parent} className="json-editor" />;
 }
 
-function JsonBranch({
-  node,
-  source,
-  label,
-  depth = 0,
-  expand,
-}: {
-  node: JsonNode;
-  source: string;
-  label?: string;
-  depth?: number;
-  expand: 'default' | 'open' | 'closed';
-}) {
-  const [open, setOpen] = useState(depth < 2);
-  useEffect(() => {
-    if (expand !== 'default') setOpen(expand === 'open');
-  }, [expand]);
-  const branch = node.type === 'object' || node.type === 'array';
-  const children = node.children || [],
-    left = node.type === 'object' ? '{' : '[',
-    right = node.type === 'object' ? '}' : ']';
-  const literal = source.slice(node.offset, node.offset + node.length);
-  return (
-    <div className="json-tree-node">
-      <div className="json-tree-line">
-        {branch ? (
-          <button
-            className="json-fold"
-            aria-label={`${open ? t('折叠') : t('展开')} ${label || t('根节点')}`}
-            onClick={() => setOpen(!open)}
-          >
-            {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-          </button>
-        ) : (
-          <span className="json-fold" />
-        )}
-        {label !== undefined && (
-          <>
-            <span className="json-key">{JSON.stringify(label)}</span>
-            <span>: </span>
-          </>
-        )}
-        {branch ? (
-          <>
-            <span>{left}</span>
-            {!open && (
-              <>
-                <button className="json-collapsed" onClick={() => setOpen(true)}>
-                  {' '}
-                  {t('{{v0}} 项', { v0: children.length, count: children.length })}
-                </button>
-                <span>{right}</span>
-              </>
-            )}
-          </>
-        ) : (
-          <span className={`json-value json-${node.type}`}>{literal}</span>
-        )}
-      </div>
-      {branch && open && (
-        <div className="json-tree-children">
-          {children.map((child) => {
-            const property = node.type === 'object';
-            return (
-              <JsonBranch
-                key={child.offset}
-                node={property ? child.children![1] : child}
-                source={source}
-                label={property ? child.children![0].value : undefined}
-                depth={depth + 1}
-                expand={expand}
-              />
-            );
-          })}
-          <div className="json-tree-end">{right}</div>
-        </div>
-      )}
-    </div>
-  );
+function focusIssue(editor: EditorView | null, error: unknown) {
+  if (!editor) return;
+  editor.focus();
+  if (error instanceof JsonSyntaxError) {
+    const position = editor.state.doc.line(error.line).from + error.column - 1;
+    editor.dispatch({
+      selection: { anchor: position },
+      effects: EditorView.scrollIntoView(position, { y: 'center' }),
+    });
+  }
 }
 
 export function JsonTool({ initial }: { initial: string }) {
@@ -204,7 +162,8 @@ export function JsonTool({ initial }: { initial: string }) {
     [output, setOutput] = useToolState('output', '');
   const [error, setError] = useToolState('error', ''),
     [tree, setTree] = useToolState('tree', true),
-    [expand, setExpand] = useToolState<'default' | 'open' | 'closed'>('expand', 'default');
+    [expand, setExpand] = useToolState<JsonExpansion>('expand', 'default');
+  const [treeRevision, setTreeRevision] = useState(0);
   const [before, setBefore] = useToolState('before', ''),
     [after, setAfter] = useToolState('after', ''),
     [ignoreOrder, setIgnoreOrder] = useToolState('ignoreOrder', true);
@@ -215,43 +174,58 @@ export function JsonTool({ initial }: { initial: string }) {
     [changes, setChanges] = useToolState('changes', 0);
   const diffParent = useRef<HTMLDivElement>(null),
     merge = useRef<MergeView | null>(null),
+    inputEditor = useRef<EditorView | null>(null),
+    beforeEditor = useRef<EditorView | null>(null),
+    afterEditor = useRef<EditorView | null>(null),
     outputEditor = useRef<EditorView | null>(null);
   const diffLabels = useRef({ a: new Compartment(), b: new Compartment() });
   const beforeLabel = t('原始 JSON 差异'),
     afterLabel = t('修改后的 JSON 差异');
-  const root = useMemo(() => {
+  const [parsed, setParsed] = useState(() => {
     if (!output) return null;
     try {
-      return parseJson(output);
+      const source = output.length > JSON_LIMIT ? input : output;
+      return { source, root: parseJson(source), text: output };
     } catch {
       return null;
     }
-  }, [output]);
-  const format = (compact = false) => {
+  });
+  const latestInput = useRef({ text: input, delay: 0 });
+  const changeInput = (text: string, transferred = false) => {
+    // Give CodeMirror a frame to paint pasted or dropped text before parsing.
+    latestInput.current = { text, delay: transferred ? 16 : 150 };
+    setInput(text);
+    setOutput('');
+    setError('');
+    if (!text.trim()) setParsed(null);
+  };
+  const resetTree = (mode: JsonExpansion) => {
+    setExpand(mode);
+    setTreeRevision((value) => value + 1);
+  };
+  const format = (mode: 'auto' | 'pretty' | 'compact') => {
     try {
-      setOutput(formatJson(input, compact));
+      const document = formatJsonDocument(input, mode === 'compact');
+      setOutput(document.text);
+      setParsed(document);
       setError('');
-      setExpand('default');
+      resetTree('default');
     } catch (e) {
+      setParsed(null);
       setOutput('');
       setError(errorText(e));
+      if (mode !== 'auto') focusIssue(inputEditor.current, e);
     }
   };
-  const restore = useRestoreBarrier(),
-    firstFormat = useRef(true);
+  const hasInput = tab === 'format' && !!input.trim();
+  const pending = hasInput && !output && !error;
   useEffect(() => {
-    if (firstFormat.current) {
-      firstFormat.current = false;
-      if (restore && 'output' in restore.initial) return;
-    }
-    if (!input.trim()) {
-      setOutput('');
-      setError('');
-      return;
-    }
-    const timer = setTimeout(() => format(), 220);
+    if (!pending) return;
+    const timer = setTimeout(() => {
+      if (latestInput.current.text === input) format('auto');
+    }, latestInput.current.delay);
     return () => clearTimeout(timer);
-  }, [input]);
+  }, [input, pending]);
   const copy = async (value: string) => {
     try {
       await api('clipAction', { action: 'writeText', text: value });
@@ -261,14 +235,25 @@ export function JsonTool({ initial }: { initial: string }) {
     }
   };
   const compare = () => {
+    let original = true;
     try {
-      setComparison({
-        a: normalizeJson(before, ignoreOrder),
-        b: normalizeJson(after, ignoreOrder),
-      });
+      const a = normalizeJson(before, ignoreOrder);
+      original = false;
+      const b = normalizeJson(after, ignoreOrder);
+      setComparison({ a, b });
       setError('');
     } catch (e) {
-      setError(errorText(e));
+      const label = original ? t('原始 JSON') : t('修改后的 JSON');
+      setError(
+        e instanceof JsonSyntaxError
+          ? t('{{v0}} 格式错误，第 {{v1}} 行，第 {{v2}} 列', {
+              v0: label,
+              v1: e.line,
+              v2: e.column,
+            })
+          : label + ' · ' + errorText(e),
+      );
+      focusIssue(original ? beforeEditor.current : afterEditor.current, e);
       setComparison(null);
     }
   };
@@ -277,6 +262,8 @@ export function JsonTool({ initial }: { initial: string }) {
     const extensions = [
       basicSetup,
       json(),
+      jsonHighlighting,
+      EditorView.lineWrapping,
       editorTheme,
       EditorState.readOnly.of(true),
       EditorView.editable.of(false),
@@ -323,12 +310,12 @@ export function JsonTool({ initial }: { initial: string }) {
   return (
     <div className="json-tool">
       <div className="json-toolbar">
-        <ResultActions result={{ type: 'text', text: output }} />
         <div className="json-tabs" role="tablist">
           <button
             role="tab"
             aria-selected={tab === 'format'}
             onClick={() => {
+              if (tab === 'format') return;
               setTab('format');
               setError('');
             }}
@@ -340,6 +327,7 @@ export function JsonTool({ initial }: { initial: string }) {
             role="tab"
             aria-selected={tab === 'diff'}
             onClick={() => {
+              if (tab === 'diff') return;
               setTab('diff');
               setError('');
             }}
@@ -351,10 +339,15 @@ export function JsonTool({ initial }: { initial: string }) {
         <span className="flex-spacer" />
         {tab === 'format' ? (
           <>
-            <button className="button small" onClick={() => format()}>
+            <ResultActions result={{ type: 'text', text: output }} />
+            <button
+              className="button primary small"
+              disabled={!hasInput}
+              onClick={() => format('pretty')}
+            >
               {t('格式化')}
             </button>
-            <button className="button small" onClick={() => format(true)}>
+            <button className="button small" disabled={!hasInput} onClick={() => format('compact')}>
               {t('压缩')}
             </button>
           </>
@@ -367,6 +360,7 @@ export function JsonTool({ initial }: { initial: string }) {
                 onChange={(e) => {
                   setIgnoreOrder(e.target.checked);
                   setComparison(null);
+                  setError('');
                 }}
               />
               {t('忽略键顺序')}
@@ -376,7 +370,11 @@ export function JsonTool({ initial }: { initial: string }) {
                 {t('编辑输入')}
               </button>
             ) : (
-              <button className="button primary small" onClick={compare}>
+              <button
+                className="button primary small"
+                disabled={!before.trim() || !after.trim()}
+                onClick={compare}
+              >
                 {t('开始对比')}
               </button>
             )}
@@ -400,13 +398,20 @@ export function JsonTool({ initial }: { initial: string }) {
                   count: input.length,
                 })}
               </span>
-              <button onClick={() => setInput('')}>{t('清空')}</button>
+              <button disabled={!input} onClick={() => changeInput('')}>
+                {t('清空')}
+              </button>
             </div>
-            <JsonEditor value={input} onChange={setInput} label={t('JSON 输入')} />
+            <JsonEditor
+              value={input}
+              onChange={changeInput}
+              label={t('JSON 输入')}
+              editorRef={inputEditor}
+            />
           </section>
-          <section className="json-pane">
+          <section className="json-pane" aria-busy={pending}>
             <div className="json-pane-heading">
-              <strong>{t('解析结果')}</strong>
+              <strong>{pending ? t('正在解析…') : t('解析结果')}</strong>
               <span className="flex-spacer" />
               <IconButton
                 title={tree ? t('切换代码视图') : t('切换树形视图')}
@@ -416,8 +421,9 @@ export function JsonTool({ initial }: { initial: string }) {
               </IconButton>
               <IconButton
                 title={t('全部展开')}
+                disabled={!output}
                 onClick={() => {
-                  setExpand('open');
+                  resetTree('open');
                   if (outputEditor.current) unfoldAll(outputEditor.current);
                 }}
               >
@@ -425,8 +431,9 @@ export function JsonTool({ initial }: { initial: string }) {
               </IconButton>
               <IconButton
                 title={t('全部折叠')}
+                disabled={!output}
                 onClick={() => {
-                  setExpand('closed');
+                  resetTree('closed');
                   if (outputEditor.current) foldAll(outputEditor.current);
                 }}
               >
@@ -441,18 +448,25 @@ export function JsonTool({ initial }: { initial: string }) {
               </IconButton>
             </div>
             {tree ? (
-              <div className="json-tree" aria-label={t('JSON 解析结果')}>
-                {root ? (
-                  <JsonBranch key={output} node={root} source={output} expand={expand} />
-                ) : (
+              parsed ? (
+                <JsonTree
+                  key={treeRevision}
+                  root={parsed.root}
+                  source={parsed.source}
+                  expand={expand}
+                />
+              ) : (
+                <div className="json-tree" aria-label={t('JSON 解析结果')}>
                   <div className="json-empty">
-                    {error ? t('修正输入后查看解析结果') : t('在左侧粘贴 JSON，自动格式化与校验')}
+                    {error
+                      ? t('修正输入后查看解析结果')
+                      : !pending && t('在左侧粘贴 JSON，自动格式化与校验')}
                   </div>
-                )}
-              </div>
+                </div>
+              )
             ) : (
               <JsonEditor
-                value={output}
+                value={parsed?.text || ''}
                 label={t('JSON 格式化结果')}
                 readOnly
                 editorRef={outputEditor}
@@ -477,10 +491,26 @@ export function JsonTool({ initial }: { initial: string }) {
           ) : (
             <div className="json-split diff-inputs">
               <section className="json-pane">
-                <JsonEditor value={before} onChange={setBefore} label={t('原始 JSON')} />
+                <JsonEditor
+                  value={before}
+                  onChange={(text) => {
+                    setBefore(text);
+                    setError('');
+                  }}
+                  label={t('原始 JSON')}
+                  editorRef={beforeEditor}
+                />
               </section>
               <section className="json-pane">
-                <JsonEditor value={after} onChange={setAfter} label={t('修改后的 JSON')} />
+                <JsonEditor
+                  value={after}
+                  onChange={(text) => {
+                    setAfter(text);
+                    setError('');
+                  }}
+                  label={t('修改后的 JSON')}
+                  editorRef={afterEditor}
+                />
               </section>
             </div>
           )}

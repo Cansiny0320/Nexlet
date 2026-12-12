@@ -4,8 +4,17 @@ import Decimal from 'decimal.js';
 
 export type JsonNode = Node;
 export const JSON_LIMIT = 500_000;
+export class JsonSyntaxError extends Error {
+  constructor(
+    readonly offset: number,
+    readonly line: number,
+    readonly column: number,
+  ) {
+    super(t('JSON 格式错误：第 {{v0}} 行，第 {{v1}} 列', { v0: line, v1: column }));
+  }
+}
 export function parseJson(source: string): Node {
-  if (source.length > JSON_LIMIT) throw Error(t('JSON 超过 500 KB，请缩小内容后再处理'));
+  if (source.length > JSON_LIMIT) throw Error(t('JSON 最多支持 50 万字符，请缩小内容后重试'));
   const scanner = createScanner(source, true);
   let depth = 0,
     tokens = 0,
@@ -25,13 +34,8 @@ export function parseJson(source: string): Node {
   });
   if (errors.length || !root) {
     const offset = errors[0]?.offset || 0;
-    const lines = source.slice(0, offset).split('\n');
-    throw Error(
-      t('JSON 格式错误：第 {{v0}} 行，第 {{v1}} 列', {
-        v0: lines.length,
-        v1: lines.at(-1)!.length + 1,
-      }),
-    );
+    const lines = source.slice(0, offset).split(/\r\n?|\n/);
+    throw new JsonSyntaxError(offset, lines.length, lines.at(-1)!.length + 1);
   }
   return root;
 }
@@ -44,10 +48,12 @@ function serialize(
   canonical: boolean,
   depth = 0,
 ): string {
-  const raw = source.slice(node.offset, node.offset + node.length);
-  if (node.type === 'number') return canonical ? new Decimal(raw).toString() : raw;
-  if (node.type === 'string') return canonical ? JSON.stringify(node.value) : raw;
-  if (node.type !== 'array' && node.type !== 'object') return raw;
+  if (node.type !== 'array' && node.type !== 'object') {
+    const raw = source.slice(node.offset, node.offset + node.length);
+    if (canonical && node.type === 'number') return new Decimal(raw).toString();
+    if (canonical && node.type === 'string') return JSON.stringify(node.value);
+    return raw;
+  }
   let children = node.children || [];
   const object = node.type === 'object';
   if (object && sorted)
@@ -76,8 +82,12 @@ function serialize(
     : `${open}\n${indent}${entries.join(',\n' + indent)}\n${'  '.repeat(depth)}${close}`;
 }
 
+export function formatJsonDocument(source: string, compact: boolean) {
+  const root = parseJson(source);
+  return { source, root, text: serialize(root, source, compact, false, false) };
+}
 export function formatJson(source: string, compact = false): string {
-  return serialize(parseJson(source), source, compact, false, false);
+  return formatJsonDocument(source, compact).text;
 }
 export function normalizeJson(source: string, ignoreObjectOrder: boolean): string {
   return serialize(parseJson(source), source, false, ignoreObjectOrder, true);

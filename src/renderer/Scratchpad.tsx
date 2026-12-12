@@ -1,7 +1,16 @@
 import { formatLocale, t } from '../shared/i18n';
 import { useToolState, useBeforeDetach, useRestoreBarrier } from './tool-session';
 import { ResultActions } from './ActionMenu';
-import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import {
+  memo,
+  type RefObject,
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+} from 'react';
 import {
   Palette,
   LockKeyhole,
@@ -17,7 +26,7 @@ import {
 } from 'lucide-react';
 import type { Scratchpad, CalcLine } from '../shared/types';
 import { registerUpdateSave } from './update-save';
-import { calculate } from '../shared/calculator';
+import { calculate, type Calculation } from '../shared/calculator';
 import { api, useApp, errorText, IconButton, Empty } from './common';
 
 const blankLine = (): CalcLine => ({ id: crypto.randomUUID(), expression: '', note: '' });
@@ -99,10 +108,12 @@ export function ScratchpadPanel({ initialExpression }: { initialExpression: stri
     const field = inputs.current.get(
       current.current.find((p) => p.id === active)?.lines[focused]?.id || '',
     );
-    if (restoration)
+    if (restoration) {
       restoration.values.cursor = field
         ? { start: field.selectionStart, end: field.selectionEnd }
         : null;
+      restoration.changed?.();
+    }
     if (timer.current) clearTimeout(timer.current);
     while (saving.current) await new Promise((resolve) => setTimeout(resolve, 20));
     await flush();
@@ -186,6 +197,31 @@ export function ScratchpadPanel({ initialExpression }: { initialExpression: stri
     }
   }, [pads, active, focused]);
   const pad = pads.find((p) => p.id === active);
+  const locale = formatLocale();
+  const calculations = useMemo(() => new WeakMap<CalcLine, Calculation>(), [locale]);
+  const results = useMemo(
+    () =>
+      pad?.lines.map((line) => {
+        const cached = calculations.get(line);
+        if (cached) return cached;
+        const result = calculate(line.expression);
+        calculations.set(line, result);
+        return result;
+      }) ?? [],
+    [pad?.lines, calculations],
+  );
+  const text = useMemo(
+    () =>
+      pad?.lines
+        .map((line, index) => {
+          const value = results[index].result;
+          return (
+            line.expression + (value ? ' = ' + value : '') + (line.note ? '  ' + line.note : '')
+          );
+        })
+        .join('\n') ?? '',
+    [pad?.lines, results],
+  );
   const focus = (index: number, id?: string) => {
     setFocused(index);
     const row = id || current.current.find((p) => p.id === active)?.lines[index]?.id;
@@ -249,7 +285,7 @@ export function ScratchpadPanel({ initialExpression }: { initialExpression: stri
   };
   const enter = (index: number) => {
     if (!pad || pad.locked) return;
-    const result = calculate(pad.lines[index].expression);
+    const result = results[index];
     if (!result.result) {
       if (result.error) toast(result.error, true);
       return;
@@ -265,7 +301,14 @@ export function ScratchpadPanel({ initialExpression }: { initialExpression: stri
   };
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
-      if (document.querySelector('.modal-backdrop')) return;
+      if (
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.repeat ||
+        e.defaultPrevented ||
+        document.querySelector('.modal-backdrop')
+      )
+        return;
       if (e.ctrlKey || e.metaKey) {
         switch (e.key.toLowerCase()) {
           case 'n':
@@ -323,105 +366,44 @@ export function ScratchpadPanel({ initialExpression }: { initialExpression: stri
       toast(errorText(e), true);
     }
   };
+  const rowActions = {
+    setFocused,
+    editLine,
+    enter,
+    remark,
+    copy,
+    move(index: number) {
+      if (pad) focus(Math.max(0, Math.min(pad.lines.length - 1, index)));
+    },
+  };
+  const actions = useRef(rowActions);
+  useLayoutEffect(() => {
+    actions.current = rowActions;
+  });
   return (
     <div className="scratchpad-panel">
       <div className="scratch-workspace">
-        <div className="scratch-lines" aria-label={t('计算稿纸')}>
+        <div
+          className="scratch-lines"
+          aria-label={t('计算稿纸')}
+          style={{ '--sheet-color': pad?.color } as React.CSSProperties}
+        >
           {!pad && <Empty>{t('点击「新稿纸」开始计算')}</Empty>}
-          {pad?.lines.map((line, index) => {
-            const result = calculate(line.expression);
-            return (
-              <div
-                className={`calc-row ${index === focused ? 'focused' : ''} ${pad.locked ? 'locked' : ''}`}
-                key={line.id}
-                style={{ '--sheet-color': pad.color } as React.CSSProperties}
-              >
-                <textarea
-                  ref={(node) => {
-                    if (node) inputs.current.set(line.id, node);
-                    else inputs.current.delete(line.id);
-                  }}
-                  value={line.expression}
-                  maxLength={512}
-                  placeholder={t('计算公式')}
-                  aria-label={t('第 {{v0}} 行计算公式', { v0: index + 1 })}
-                  rows={1}
-                  disabled={pad.locked}
-                  spellCheck={false}
-                  onFocus={() => setFocused(index)}
-                  onChange={(e) => editLine(index, e.target.value.replace(/[\r\n]/g, ''))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      enter(index);
-                    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      focus(
-                        Math.max(
-                          0,
-                          Math.min(pad.lines.length - 1, index + (e.key === 'ArrowUp' ? -1 : 1)),
-                        ),
-                      );
-                    } else if (
-                      (e.ctrlKey || e.metaKey) &&
-                      e.key.toLowerCase() === 'c' &&
-                      e.currentTarget.selectionStart === e.currentTarget.selectionEnd &&
-                      result.result
-                    ) {
-                      e.preventDefault();
-                      void copy(result.result);
-                    }
-                  }}
-                />
-                {line.note && (
-                  <div className="calc-note" onClick={() => void remark(index)}>
-                    {line.note}
-                  </div>
-                )}
-                <div className="calc-result-row">
-                  <button
-                    className="row-note-button"
-                    title={t('备注 (Ctrl/Cmd+B)')}
-                    disabled={pad.locked}
-                    onClick={() => void remark(index)}
-                  >
-                    <MessageSquare size={14} />
-                  </button>
-                  {result.error ? (
-                    <span className="calc-error">{result.error}</span>
-                  ) : (
-                    <button
-                      className={`calc-result ${result.result ? '' : 'empty'}`}
-                      title={result.result ? t('复制 ') + result.result : undefined}
-                      disabled={!result.result}
-                      onClick={() => result.result && void copy(result.result)}
-                    >
-                      <span>=</span>
-                      {result.result && <output>{format(result.result)}</output>}
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          {pad?.lines.map((line, index) => (
+            <CalculationRow
+              key={line.id}
+              line={line}
+              index={index}
+              focused={index === focused}
+              locked={pad.locked}
+              result={results[index]}
+              inputs={inputs}
+              actions={actions}
+            />
+          ))}
         </div>
         <footer className="scratch-toolbar">
-          <ResultActions
-            result={{
-              type: 'text',
-              text:
-                pad?.lines
-                  .map((line) => {
-                    const result = calculate(line.expression);
-                    return (
-                      line.expression +
-                      (result.result ? ' = ' + result.result : '') +
-                      (line.note ? '  ' + line.note : '')
-                    );
-                  })
-                  .join('\n') || '',
-            }}
-          />
+          <ResultActions result={{ type: 'text', text }} />
           <div className="save-indicator" title={saved}>
             {saved === t('已保存') ? <Check size={12} /> : <Circle size={10} />}
             <span>{saved}</span>
@@ -497,6 +479,7 @@ export function ScratchpadPanel({ initialExpression }: { initialExpression: stri
             <button
               key={p.id}
               className={active === p.id ? 'active' : ''}
+              aria-current={active === p.id ? 'true' : undefined}
               title={p.name}
               onClick={() => {
                 void flush();
@@ -519,6 +502,99 @@ export function ScratchpadPanel({ initialExpression }: { initialExpression: stri
     </div>
   );
 }
+
+interface RowActions {
+  setFocused: (index: number) => void;
+  editLine: (index: number, value: string) => void;
+  enter: (index: number) => void;
+  move: (index: number) => void;
+  remark: (index: number) => void;
+  copy: (value: string) => void;
+}
+
+const CalculationRow = memo(function CalculationRow({
+  line,
+  index,
+  focused,
+  locked,
+  result,
+  inputs,
+  actions,
+}: {
+  line: CalcLine;
+  index: number;
+  focused: boolean;
+  locked: boolean;
+  result: Calculation;
+  inputs: RefObject<Map<string, HTMLTextAreaElement>>;
+  actions: RefObject<RowActions>;
+}) {
+  return (
+    <div className={`calc-row ${focused ? 'focused' : ''} ${locked ? 'locked' : ''}`}>
+      <textarea
+        ref={(node) => {
+          if (node) inputs.current.set(line.id, node);
+          else inputs.current.delete(line.id);
+        }}
+        value={line.expression}
+        maxLength={512}
+        placeholder={t('计算公式')}
+        aria-label={t('第 {{v0}} 行计算公式', { v0: index + 1 })}
+        rows={1}
+        disabled={locked}
+        spellCheck={false}
+        onFocus={() => actions.current.setFocused(index)}
+        onChange={(e) => actions.current.editLine(index, e.target.value.replace(/[\r\n]/g, ''))}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (!e.repeat) actions.current.enter(index);
+          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            actions.current.move(index + (e.key === 'ArrowUp' ? -1 : 1));
+          } else if (
+            (e.ctrlKey || e.metaKey) &&
+            e.key.toLowerCase() === 'c' &&
+            e.currentTarget.selectionStart === e.currentTarget.selectionEnd &&
+            result.result
+          ) {
+            e.preventDefault();
+            void actions.current.copy(result.result);
+          }
+        }}
+      />
+      {line.note && (
+        <div className="calc-note" onClick={() => void actions.current.remark(index)}>
+          {line.note}
+        </div>
+      )}
+      <div className="calc-result-row">
+        <button
+          className="row-note-button"
+          title={t('备注 (Ctrl/Cmd+B)')}
+          disabled={locked}
+          onClick={() => void actions.current.remark(index)}
+        >
+          <MessageSquare size={14} />
+        </button>
+        {result.error ? (
+          <span className="calc-error">{result.error}</span>
+        ) : (
+          <button
+            className={`calc-result ${result.result ? '' : 'empty'}`}
+            title={result.result ? t('复制 ') + result.result : undefined}
+            disabled={!result.result}
+            onClick={() => result.result && void actions.current.copy(result.result)}
+          >
+            <span>=</span>
+            {result.result && <output>{format(result.result)}</output>}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
 
 function renderPadImage(pad: Scratchpad): string {
   const lines = pad.lines.filter((line) => line.expression || line.note);

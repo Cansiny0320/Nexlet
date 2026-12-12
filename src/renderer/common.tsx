@@ -1,5 +1,14 @@
 import { t } from '../shared/i18n';
-import { createContext, useContext, useState, useRef, useEffect, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useState,
+  useRef,
+  useLayoutEffect,
+  useId,
+  type Ref,
+  type ReactNode,
+} from 'react';
 import {
   ClipboardList,
   Calculator,
@@ -59,6 +68,34 @@ export function useApp() {
   if (!ctx) throw new Error('App context missing');
   return ctx;
 }
+const icons: Record<string, typeof ClipboardList> = {
+  clipboard: ClipboardList,
+  snippets: TextQuote,
+  snippet: TextQuote,
+  workspaces: Layers,
+  workspace: Layers,
+  scratchpad: Calculator,
+  plugins: Blocks,
+  web: Globe,
+  json: Braces,
+  filesearch: FileSearch,
+  timestamp: Clock3,
+  encoding: Binary,
+  uuid: Fingerprint,
+  settings: Settings,
+  plugin: Blocks,
+  app: AppWindow,
+  shortcut: FileSymlink,
+  match: Search,
+};
+const systemIcons: Record<string, typeof Settings> = {
+  lock: LockKeyhole,
+  sleep: Moon,
+  restart: RotateCw,
+  shutdown: Power,
+  logout: LogOut,
+  desktop: Monitor,
+};
 export function ToolIcon({ command, size = 32 }: { command: Command; size?: number }) {
   const setting =
     command.kind === 'system' && command.id.startsWith('system:settings:')
@@ -103,35 +140,16 @@ export function ToolIcon({ command, size = 32 }: { command: Command; size?: numb
         draggable={false}
       />
     );
+  if (command.kind === 'app')
+    return (
+      <span
+        className="tool-icon app-placeholder"
+        aria-hidden="true"
+        style={{ backgroundColor: command.color || '#648fe5', width: size, height: size }}
+      />
+    );
   const key = command.id.startsWith('tool:') ? command.id.slice(5) : command.kind;
-  const icons: Record<string, typeof ClipboardList> = {
-    clipboard: ClipboardList,
-    snippets: TextQuote,
-    snippet: TextQuote,
-    workspaces: Layers,
-    workspace: Layers,
-    scratchpad: Calculator,
-    plugins: Blocks,
-    web: Globe,
-    json: Braces,
-    filesearch: FileSearch,
-    timestamp: Clock3,
-    encoding: Binary,
-    uuid: Fingerprint,
-    settings: Settings,
-    plugin: Blocks,
-    app: AppWindow,
-    shortcut: FileSymlink,
-    match: Search,
-  };
-  const systemIcons: Record<string, typeof Settings> = {
-    lock: LockKeyhole,
-    sleep: Moon,
-    restart: RotateCw,
-    shutdown: Power,
-    logout: LogOut,
-    desktop: Monitor,
-  };
+  const builtIn = command.kind === 'tool';
   const Icon =
     command.kind === 'system'
       ? command.id.startsWith('system:action:')
@@ -140,21 +158,24 @@ export function ToolIcon({ command, size = 32 }: { command: Command; size?: numb
       : icons[key] || AppWindow;
   return (
     <span
-      className="tool-icon"
-      style={{ background: command.color || '#648fe5', width: size, height: size }}
+      className={builtIn ? 'tool-icon builtin-icon' : 'tool-icon'}
+      aria-hidden="true"
+      style={{ backgroundColor: command.color || '#648fe5', width: size, height: size }}
     >
-      <Icon size={size * 0.72} strokeWidth={1.9} />
+      <Icon size={size * (builtIn ? 0.64 : 0.72)} strokeWidth={builtIn ? 2.25 : 1.9} />
     </span>
   );
 }
 export function IconButton({
+  ref,
   title,
   children,
   onClick,
   disabled = false,
-  active = false,
+  active,
   className = '',
 }: {
+  ref?: Ref<HTMLButtonElement>;
   title: string;
   children: ReactNode;
   onClick?: () => void;
@@ -164,8 +185,10 @@ export function IconButton({
 }) {
   return (
     <button
+      ref={ref}
       type="button"
       aria-label={title}
+      aria-pressed={active}
       title={title}
       disabled={disabled}
       className={`icon-button ${active ? 'active' : ''} ${className}`}
@@ -183,6 +206,45 @@ export function Empty({ children, icon }: { children: ReactNode; icon?: ReactNod
     </div>
   );
 }
+export function ModalBackdrop({
+  title,
+  descriptionId,
+  children,
+  onCancel,
+}: {
+  title: string;
+  descriptionId?: string;
+  children: ReactNode;
+  onCancel: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    element.querySelector<HTMLElement>('input, textarea, button')?.focus({ preventScroll: true });
+    return () => element.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="modal-backdrop"
+      aria-label={title}
+      aria-describedby={descriptionId}
+      onMouseDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onCancel();
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        onCancel();
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      {children}
+    </dialog>
+  );
+}
 export function Modal({
   spec,
   onResolve,
@@ -192,16 +254,15 @@ export function Modal({
 }) {
   const [value, setValue] = useState(spec.input ?? '');
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    input.current?.focus();
+  const descriptionId = useId();
+  useLayoutEffect(() => {
     input.current?.select();
   }, []);
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onResolve(null);
-      }}
+    <ModalBackdrop
+      title={spec.title}
+      descriptionId={spec.message ? descriptionId : undefined}
+      onCancel={() => onResolve(null)}
     >
       <form
         className="modal"
@@ -209,13 +270,9 @@ export function Modal({
           e.preventDefault();
           onResolve(spec.input !== undefined ? value : true);
         }}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === 'Escape') onResolve(null);
-        }}
       >
         <h2>{spec.title}</h2>
-        {spec.message && <p>{spec.message}</p>}
+        {spec.message && <p id={descriptionId}>{spec.message}</p>}
         {spec.input !== undefined && (
           <input
             ref={input}
@@ -234,7 +291,7 @@ export function Modal({
           </button>
         </div>
       </form>
-    </div>
+    </ModalBackdrop>
   );
 }
 export function PanelHeader({

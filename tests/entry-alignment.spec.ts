@@ -256,11 +256,20 @@ test('固定与最近不重复，固定排序和最近单项移除；列表选�
   await page.getByRole('button', { name: '列表展示' }).focus();
   await page.getByRole('button', { name: '列表展示' }).press('Enter');
   await expect(page.locator('.tool-row.selected')).toHaveAttribute('data-command-id', 'tool:json');
+  await expect(page.locator('.launcher-input')).toBeFocused();
   await keyboardOnly.evaluate((style) => style.parentNode?.removeChild(style));
   await expect
     .poll(() => app.evaluate(() => (globalThis as any).__nexlet.main.getBounds().height))
     .toBeGreaterThan(550);
   await page.screenshot({ path: path.join(folder, 'launcher-list.png') });
+  const search = page.locator('.launcher-input');
+  await search.fill('json');
+  await expect(page.locator('.tool-row.selected')).toHaveAttribute('data-command-id', 'tool:json');
+  await page.getByRole('button', { name: '清除搜索' }).click();
+  await expect(page.getByRole('button', { name: '全部 >', exact: true })).toBeInViewport({
+    ratio: 1,
+  });
+  await expect(page.locator('.tool-row').first()).toHaveAttribute('aria-current', 'true');
   await call('launch', { id: 'tool:encoding' });
   await home();
   await page.getByRole('button', { name: '编码转换', exact: true }).click({ button: 'right' });
@@ -335,11 +344,12 @@ test('网页搜索模板正确编码，旧网址仍可用，热键空查询提�
   await home();
   const before = (await external()).length;
   expect(await hotkey('web:' + entry.id)).toMatchObject({ needsQuery: '百科' });
-  await expect(page.getByLabel('网页搜索', { exact: true })).toBeVisible();
+  const search = page.getByRole('dialog', { name: '网页搜索' }).getByRole('textbox');
+  await expect(search).toBeFocused();
   await hotkey('tool:encoding');
-  await expect(page.getByLabel('网页搜索', { exact: true })).toBeVisible();
+  await expect(search).toBeVisible();
   expect((await external()).length).toBe(before);
-  await page.getByLabel('网页搜索', { exact: true }).fill('再试一次');
+  await search.fill('再试一次');
   await page.getByRole('button', { name: '搜索', exact: true }).click();
   await expect.poll(async () => (await external()).length).toBe(before + 1);
   await call('settings', {

@@ -75,7 +75,15 @@ test('空面板保持主窗口草稿，独立收藏可排序并建立、命名�
   await open();
   await expect(main.getByLabel('搜索功能、应用或快捷方式')).toHaveValue('不应被清除的查询');
   const pinned = (await call(main, 'state')).pinned;
-  await panel.getByLabel('添加面板入口').click();
+  const add = panel.getByLabel('添加面板入口');
+  await panel.locator('.panel-tile').first().hover();
+  await add.press('Enter');
+  await expect(panel.getByLabel('搜索面板入口')).toBeFocused();
+  await panel.getByLabel('搜索面板入口').fill('nothing-found-123456');
+  await expect(panel.locator('.panel-add')).toContainText('没有匹配的功能');
+  await panel.keyboard.press('Escape');
+  await expect(add).toBeFocused();
+  await add.click();
   await panel.getByLabel('搜索面板入口').fill('编码转换');
   await panel.getByRole('button', { name: '编码转换 添加', exact: true }).click();
   await panel.getByRole('button', { name: '完成添加', exact: true }).click();
@@ -90,6 +98,9 @@ test('空面板保持主窗口草稿，独立收藏可排序并建立、命名�
   await expect(panel.getByLabel('打开文件夹 文件夹')).toBeVisible();
   await panel.getByLabel('打开文件夹 文件夹').click();
   await panel.getByLabel('重命名文件夹').click();
+  await panel.getByLabel('文件夹名称').fill('');
+  await expect(panel.getByLabel('文件夹名称')).toBeFocused();
+  await expect(panel.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
   await panel.getByLabel('文件夹名称').fill('开发工具');
   await panel.getByRole('button', { name: '保存', exact: true }).click();
   await expect(panel.getByLabel('重命名文件夹')).toHaveText('开发工具');

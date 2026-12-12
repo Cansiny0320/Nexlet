@@ -1,9 +1,20 @@
 import { formatLocale, t } from '../shared/i18n';
-import { useToolState, useRestoreBarrier } from './tool-session';
+import { formatShortcut } from '../shared/shortcut-display';
+import { useToolState, useRestoreBarrier, useRestoreCompletion } from './tool-session';
+import { MAX_ACTION_IDS } from '../shared/host-rpc';
 import type { OcrIndexTask } from '../shared/clipboard-ocr';
-import { CLIP_PAGE_SIZE, type ClipIndex, type ClipSummary } from '../shared/clipboard';
+import {
+  CLIP_PAGE_SIZE,
+  CLIP_SUMMARY_LIMIT,
+  clipPreview,
+  clipTextLength,
+  type ClipIndex,
+  type ClipSummary,
+} from '../shared/clipboard';
 import { VirtualList, type VirtualListHandle } from './VirtualList';
-import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect } from 'react';
+import { ClipboardPages } from './clipboard-pages';
+import { PreviewText } from './PreviewText';
+import { memo, useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect } from 'react';
 import {
   ClipboardCopy,
   Send,
@@ -21,6 +32,8 @@ import {
   Copy,
   Pause,
   Play,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type { ClipItem } from '../shared/types';
 import { api, useApp, errorText, IconButton, Empty, relativeTime } from './common';
@@ -36,7 +49,19 @@ const filters = () =>
 
 import { ActionMenu, useActionShortcut } from './ActionMenu';
 
-export function ClipboardPanel({ query, board }: { query: string; board: boolean }) {
+const emptyIndex: ClipIndex = { ids: [], revision: -1 };
+const noSelection = new Set<string>();
+const expandedTextLimit = 200_000;
+
+export function ClipboardPanel({
+  query,
+  board,
+  composing,
+}: {
+  query: string;
+  board: boolean;
+  composing: boolean;
+}) {
   const { state, toast, dialog, navigate, detach, canDetach } = useApp();
   const [kind, setKind] = useToolState('kind', 'all'),
     [selected, setSelected] = useToolState<string[]>('selected', []),
@@ -72,8 +97,11 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
       setOcrError(errorText(error));
     }
   };
-  const activeOcr = ocrTasks.filter(
-    (task) => task.status === 'pending' || task.status === 'running',
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const tasksById = useMemo(() => new Map(ocrTasks.map((task) => [task.id, task])), [ocrTasks]);
+  const activeOcr = useMemo(
+    () => ocrTasks.filter((task) => task.status === 'pending' || task.status === 'running'),
+    [ocrTasks],
   );
   const [clock, setClock] = useState(Date.now());
   const timedPause = state.settings.clipboardPausedUntil > clock;
@@ -86,18 +114,35 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
     setClock(Date.now());
   }, [state.settings.clipboardPausedUntil]);
   const [savedCursorId, setSavedCursorId] = useToolState('cursorId', '');
-  const [index, setIndex] = useState<ClipIndex>({ ids: [], revision: -1 }),
-    [items, setItems] = useState(new Map<string, ClipSummary>()),
+  const [loaded, setLoaded] = useState<{ query: string; kind: string; index: ClipIndex } | null>(
+      null,
+    ),
+    [loadError, setLoadError] = useState(''),
+    [items, setItems] = useState(() => new Map<string, ClipSummary>()),
     [detail, setDetail] = useState<ClipItem | null>(null);
+  const index =
+    !composing && loaded?.query === query && loaded.kind === kind ? loaded.index : emptyIndex;
+  const overLimit = selected.length > MAX_ACTION_IDS;
+  const canAct = index.revision >= 0 && !overLimit && selected.some((id) => items.has(id));
+  const missingSelection =
+    !overLimit && selected.length && !items.has(selected[0]) ? selected[0] : undefined;
+  const [loadedPages] = useState(() => new ClipboardPages());
+  const retainedIds = overLimit ? noSelection : selectedIds;
+  const selection = useRef({ items, retainedIds });
+  selection.current = { items, retainedIds };
   const [context, setContext] = useState<{ x: number; y: number; ids: string[] } | null>(null);
   useActionShortcut(() => {
-    const targets = selected.length ? selected : index.ids[cursor] ? [index.ids[cursor]] : [];
+    const targets = canAct
+      ? selected
+      : !selected.length && items.has(index.ids[cursor])
+        ? [index.ids[cursor]]
+        : [];
     if (targets.length) setContext({ x: innerWidth - 240, y: 90, ids: targets });
   });
   const virtual = useRef<VirtualListHandle>(null),
     loadId = useRef(0),
     previousIds = useRef(new Set<string>()),
-    loadedPages = useRef(new Set<number>()),
+    failedPages = useRef(new Set<number>()),
     pendingPages = useRef(new Set<string>());
   const cursorId = useRef(savedCursorId);
   cursorId.current = index.ids[cursor] || savedCursorId;
@@ -106,18 +151,12 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
   const resetScroll = useRef(true),
     scrollTarget = useRef<number | null>(null);
   const restoration = useRestoreBarrier();
-  const [restoreWait] = useState(() => {
-    if (!restoration || !Object.keys(restoration.initial).length) return null;
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-      resolve = done;
-    });
-    return { promise, resolve };
-  });
+  const finishRestore = useRestoreCompletion(restoration);
   useEffect(() => {
-    if (restoreWait) restoration?.restores.add(restoreWait.promise);
-    return () => restoreWait?.resolve();
-  }, []);
+    if (index.revision < 0) return;
+    if (index.ids.length && !items.has(index.ids[cursor])) return;
+    if (!selected.length || overLimit || canAct) finishRestore.current?.();
+  }, [index, items, cursor, selected, overLimit, canAct]);
   const locale = formatLocale(),
     dateTime = useMemo(
       () =>
@@ -137,73 +176,94 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
     try {
       const next = await api('clipIndex', { query, kind });
       if (id !== loadId.current) return;
-      loadedPages.current.clear();
+      loadedPages.clear();
+      failedPages.current.clear();
       pendingPages.current.clear();
       const nextCursor = next.ids.indexOf(cursorId.current),
         available = new Set(next.ids);
       const hasNewHistory =
         !resetScroll.current && next.ids.some((id) => !previousIds.current.has(id));
       previousIds.current = available;
+      setLoadError('');
       setItems((old) => new Map([...old].filter(([id]) => available.has(id))));
-      setSelected((old) => {
-        if (hasNewHistory) return next.ids.slice(0, 1);
-        const kept = old.filter((value) => available.has(value));
-        return kept.length ? kept : next.ids.slice(0, 1);
-      });
       const position = hasNewHistory
         ? 0
         : nextCursor >= 0
           ? nextCursor
           : Math.max(0, Math.min(cursorRef.current, next.ids.length - 1));
-      if (hasNewHistory || resetScroll.current) {
+      setSelected((old) => {
+        const kept = hasNewHistory ? [] : old.filter((value) => available.has(value));
+        return kept.length ? kept : next.ids.slice(position, position + 1);
+      });
+      if (hasNewHistory || resetScroll.current || nextCursor < 0) {
         scrollTarget.current = position;
         resetScroll.current = false;
       }
       setCursor(position);
-      setIndex(next);
-      if (!next.ids.length) restoreWait?.resolve();
+      setLoaded({ index: next, query, kind });
     } catch (e) {
       if (id === loadId.current) {
-        toast(errorText(e), true);
-        restoreWait?.resolve();
+        setLoadError(errorText(e));
+        finishRestore.current?.();
       }
     }
-  }, [query, kind, toast]);
+  }, [query, kind, loadedPages]);
   useEffect(() => {
+    if (composing) return;
     // Coalesce typing without delaying the initial empty-query page or mutation refreshes.
     const timer = setTimeout(() => void reload(), query ? 70 : 0);
     const off = window.nexlet.onChange((event) => {
-      if (event === 'clips') void reload();
+      if (event === 'clips') {
+        clearTimeout(timer);
+        void reload();
+      }
     });
     return () => {
       clearTimeout(timer);
       loadId.current++;
       off();
     };
-  }, [reload]);
-  const firstFilter = useRef(true);
-  useEffect(() => {
-    if (firstFilter.current) {
-      firstFilter.current = false;
-      return;
-    }
+  }, [reload, composing]);
+  const lastFilter = useRef({ query, kind });
+  useLayoutEffect(() => {
+    if (lastFilter.current.query === query && lastFilter.current.kind === kind) return;
+    lastFilter.current = { query, kind };
     resetScroll.current = true;
     cursorId.current = '';
     cursorRef.current = 0;
     setCursor(0);
     setSavedCursorId('');
     setSelected([]);
+    setContext(null);
+    setLoadError('');
+    setLoaded(null);
+    loadedPages.clear();
+    setItems(new Map());
   }, [query, kind]);
   const loadRange = useCallback(
     (start: number, end: number) => {
+      if (start === end) return;
+      const target = scrollTarget.current;
+      if (target !== null && (target < start || target >= end)) return;
       const generation = loadId.current;
-      for (
-        let offset = Math.floor(start / CLIP_PAGE_SIZE) * CLIP_PAGE_SIZE;
-        offset < end;
-        offset += CLIP_PAGE_SIZE
-      ) {
+      loadedPages.show(start, end);
+      const pageStart = (row: number) => Math.floor(row / CLIP_PAGE_SIZE) * CLIP_PAGE_SIZE;
+      const offsets = [];
+      for (let offset = pageStart(start); offset < end; offset += CLIP_PAGE_SIZE)
+        offsets.push(offset);
+      if (missingSelection) {
+        const position = index.ids.indexOf(missingSelection);
+        if (position >= 0 && (position < start || position >= end))
+          offsets.push(pageStart(position));
+      }
+      for (const offset of offsets) {
         const key = generation + ':' + offset;
-        if (loadedPages.current.has(offset) || pendingPages.current.has(key)) continue;
+        if (
+          loadedPages.has(offset) ||
+          failedPages.current.has(offset) ||
+          pendingPages.current.has(key)
+        )
+          continue;
         pendingPages.current.add(key);
         void api('clipPage', {
           ids: index.ids.slice(offset, offset + CLIP_PAGE_SIZE),
@@ -215,23 +275,27 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
               void reload();
               return;
             }
-            loadedPages.current.add(offset);
-            setItems(
-              (old) => new Map([...old, ...page.items.map((item) => [item.id, item] as const)]),
+            const next = loadedPages.add(
+              offset,
+              page.items,
+              selection.current.items,
+              selection.current.retainedIds,
             );
-            if (offset <= cursorRef.current && offset + CLIP_PAGE_SIZE > cursorRef.current)
-              restoreWait?.resolve();
+            if (!next) return;
+            selection.current.items = next;
+            setItems(next);
           })
           .catch((e) => {
             if (generation === loadId.current) {
-              toast(errorText(e), true);
-              restoreWait?.resolve();
+              failedPages.current.add(offset);
+              setLoadError(errorText(e));
+              finishRestore.current?.();
             }
           })
           .finally(() => pendingPages.current.delete(key));
       }
     },
-    [index, reload, toast],
+    [index, reload, loadedPages, missingSelection],
   );
   useLayoutEffect(() => {
     if (scrollTarget.current !== null) {
@@ -312,14 +376,21 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
       if (
+        e.defaultPrevented ||
         e.isComposing ||
         e.keyCode === 229 ||
+        (e.target instanceof Element && e.target.closest('.clip-load-error')) ||
         document.querySelector('.modal-backdrop,[role=menu]')
       )
         return;
       const input = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      const button = e.target instanceof HTMLElement && e.target.closest('button');
+      if (button && (e.key === 'Enter' || e.key === ' ')) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
+        if (!index.ids.length) return;
+        if (button)
+          document.querySelector<HTMLElement>('.clipboard-list')?.focus({ preventScroll: true });
         const next = Math.min(
           Math.max(0, cursor + (e.key === 'ArrowDown' ? 1 : -1)),
           index.ids.length - 1,
@@ -329,10 +400,10 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
           setSelected([index.ids[next]]);
           virtual.current?.scrollToIndex(next);
         }
-      } else if (e.key === 'Enter' && selected.length) {
+      } else if (e.key === 'Enter' && canAct && !e.repeat) {
         e.preventDefault();
         void action(state.canPaste ? 'paste' : 'copy');
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      } else if (canAct && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
         const field = e.target as HTMLInputElement;
         if (input && field.selectionStart !== field.selectionEnd) return;
         if (window.getSelection()?.toString()) return;
@@ -345,7 +416,7 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
           setSelected((old) =>
             old.includes(id) ? old.filter((value) => value !== id) : [...old, id],
           );
-      } else if (e.key === 'Delete' && !input && selected.length) {
+      } else if (e.key === 'Delete' && !input && canAct) {
         e.preventDefault();
         void remove();
       } else if ((e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key === 'f')) && !input) {
@@ -355,7 +426,7 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
-  }, [cursor, index, selected, action, state.canPaste]);
+  }, [cursor, index, canAct, selected, action, state.canPaste]);
   function select(item: ClipSummary, position: number, event: React.MouseEvent) {
     if (event.shiftKey) {
       const start = Math.min(cursor, position),
@@ -368,17 +439,27 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
     else setSelected([item.id]);
     setCursor(position);
   }
-  function toggleExpanded(id: string) {
-    setExpanded(expanded === id ? null : id);
-  }
+  const toggleExpanded = useCallback(
+    (id: string) => {
+      setExpanded((previous) => (previous === id ? null : id));
+    },
+    [setExpanded],
+  );
   return (
     <div className="clipboard-panel">
       <div className="clipboard-tabs">
         {filters().map(([id, label, Icon]) => (
-          <button key={id} className={kind === id ? 'active' : ''} onClick={() => setKind(id)}>
+          <button
+            key={id}
+            className={kind === id ? 'active' : ''}
+            aria-pressed={kind === id}
+            onClick={() => setKind(id)}
+          >
             <Icon size={16} />
             {label}
-            {id === 'favorite' && kind === 'favorite' ? `（${index.ids.length}）` : ''}
+            {id === 'favorite' && kind === 'favorite' && index.revision >= 0
+              ? `（${index.ids.length}）`
+              : ''}
           </button>
         ))}
         <span className="tabs-spacer" />
@@ -406,33 +487,57 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
           )}
         </button>
       </div>
-      {(!state.settings.clipboardEnabled || timedPause) && (
-        <div className="recording-paused">
-          {timedPause
-            ? t('暂停至 {{v0}}', {
-                v0: new Date(state.settings.clipboardPausedUntil).toLocaleTimeString(),
-              })
-            : t('已暂停记录新内容')}
-        </div>
-      )}
       {ocrError && (
         <div className="settings-warning" role="alert">
           {ocrError}
         </div>
       )}
-      {!!activeOcr.length && (
-        <div className="recording-paused">
-          {t('OCR 队列：{{v0}} 张图片', { v0: activeOcr.length })}
+      {(!state.settings.clipboardEnabled || timedPause || activeOcr.length > 0) && (
+        <div className="recording-paused" role="status">
+          {(!state.settings.clipboardEnabled || timedPause) && (
+            <span>
+              {timedPause
+                ? t('暂停至 {{v0}}', {
+                    v0: new Date(state.settings.clipboardPausedUntil).toLocaleTimeString(locale),
+                  })
+                : t('已暂停记录新内容')}
+            </span>
+          )}
+          {activeOcr.length > 0 && (
+            <>
+              <span>
+                {t('OCR 队列：{{v0}} 张图片', { v0: activeOcr.length, count: activeOcr.length })}
+              </span>
+              <button
+                className="button"
+                onClick={() =>
+                  void ocr(
+                    'cancel',
+                    activeOcr.map((task) => task.id),
+                  )
+                }
+              >
+                {t('取消识别')}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {loadError && (
+        <div className="clip-load-error" role="alert">
+          <details>
+            <summary>{t('无法加载剪贴板记录')}</summary>
+            <p>{loadError}</p>
+          </details>
           <button
             className="button"
-            onClick={() =>
-              void ocr(
-                'cancel',
-                activeOcr.map((task) => task.id),
-              )
-            }
+            onClick={() => {
+              document.querySelector<HTMLInputElement>('.clipboard-search')?.focus();
+              setLoadError('');
+              void reload();
+            }}
           >
-            {t('取消识别')}
+            {t('重试')}
           </button>
         </div>
       )}
@@ -450,24 +555,39 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
                     ? t('中转站没有可用记录')
                     : t('复制文本、图片或文件后，历史会显示在这里')}
               </Empty>
+            ) : !loadError && !composing ? (
+              <div className="clip-loading" role="status">
+                {t('正在加载…')}
+              </div>
             ) : null
           }
-          render={(id, index) => {
+          render={(id, position) => {
             const item = items.get(id);
             if (!item)
-              return <div className="clip-placeholder" aria-busy="true" style={{ height: 112 }} />;
+              return (
+                <div className="clip-placeholder" aria-busy={!loadError} style={{ height: 112 }} />
+              );
+            const isSelected = selectedIds.has(id);
+            const task = tasksById.get(id);
             return (
               <div
                 data-clip-id={item.id}
-                className={`clip-item ${selected.includes(item.id) ? 'selected' : ''}`}
+                className={`clip-item ${isSelected ? 'selected' : ''}`}
                 role="option"
-                aria-selected={selected.includes(item.id)}
+                aria-selected={isSelected}
+                aria-setsize={index.ids.length}
+                aria-posinset={position + 1}
                 tabIndex={-1}
-                onClick={(e) => select(item, index, e)}
-                onDoubleClick={() => void action(state.canPaste ? 'paste' : 'copy', [item.id])}
+                onClick={(e) => select(item, position, e)}
+                onDoubleClick={(event) => {
+                  if (event.target instanceof Element && event.target.closest('button')) return;
+                  void action(state.canPaste ? 'paste' : 'copy', [item.id]);
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  const targets = selected.includes(item.id) ? selected : [item.id];
+                  if (isSelected && overLimit) return;
+                  const targets = isSelected ? selected : [item.id];
+                  setCursor(position);
                   setSelected(targets);
                   setContext({
                     x: Math.min(e.clientX, innerWidth - 185),
@@ -476,91 +596,15 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
                   });
                 }}
               >
-                {item.kind === 'image' ? (
-                  <div className="clip-picture">
-                    <img
-                      src={
-                        expanded === item.id
-                          ? `nexlet-image://local/${item.imagePath?.split(/[\\/]/).pop()}`
-                          : item.thumbnail
-                      }
-                      alt={t('剪贴板图片')}
-                      draggable={false}
-                      className={expanded === item.id ? 'expanded' : ''}
-                    />
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleExpanded(item.id);
-                      }}
-                    >
-                      {expanded === item.id ? t('收起') : t('展开')}
-                    </button>
-                  </div>
-                ) : item.kind === 'files' ? (
-                  <div className="clip-files">
-                    <Files size={25} />
-                    <div>
-                      {item.files?.map((file) => (
-                        <div key={file} title={file}>
-                          {file.split(/[\\/]/).pop()}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div className={`clip-text ${expanded === item.id ? 'expanded' : ''}`}>
-                    {(expanded === item.id && detail?.id === item.id
-                      ? detail.text
-                      : item.text
-                    ).slice(0, expanded === item.id ? 200000 : 600)}
-                    {item.text.length > 150 && (
-                      <button
-                        className="inline-expand"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleExpanded(item.id);
-                        }}
-                      >
-                        {expanded === item.id ? t('收起') : t('展开')}
-                      </button>
-                    )}
-                  </div>
-                )}
-                {item.hasOcr && (
-                  <pre className="clip-ocr">
-                    {expanded === item.id && detail?.id === item.id
-                      ? detail.ocrText
-                      : item.text.split('\n').slice(1).join('\n')}
-                  </pre>
-                )}
-                {ocrTasks.find((task) => task.id === item.id)?.status === 'error' && (
-                  <p className="settings-warning" role="alert">
-                    {ocrTasks.find((task) => task.id === item.id)?.error}
-                  </p>
-                )}
-                <div className="clip-meta">
-                  <span>
-                    <time
-                      dateTime={new Date(item.createdAt).toISOString()}
-                      title={t('最近复制或使用时间')}
-                    >
-                      {dateTime.format(item.createdAt)}
-                    </time>{' '}
-                    · {relativeTime(item.createdAt)}
-                  </span>
-                  <span>
-                    {item.hasHtml && <span>{t('富文本')}</span>}
-                    {item.hasOcr && <span>OCR</span>}
-                    {item.favorite && <Star size={12} fill="currentColor" />}
-                    {item.kind === 'text'
-                      ? t('{{v0}} 字符', { v0: item.textLength, count: item.textLength })
-                      : item.kind === 'image'
-                        ? `${item.width} × ${item.height}`
-                        : t('{{v0}} 个文件', { v0: item.files?.length, count: item.files?.length })}
-                    <em>{index + 1}</em>
-                  </span>
-                </div>
+                <ClipContent
+                  item={item}
+                  index={position}
+                  expanded={expanded === id}
+                  detail={detail?.id === id ? detail : undefined}
+                  dateTime={dateTime}
+                  task={task}
+                  toggleExpanded={toggleExpanded}
+                />
               </div>
             );
           }}
@@ -569,7 +613,7 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
           <IconButton
             className="round primary"
             title={t('复制')}
-            disabled={!selected.length}
+            disabled={!canAct}
             onClick={() => void action('copy')}
           >
             <ClipboardCopy size={22} />
@@ -577,7 +621,7 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
           <IconButton
             className="round primary"
             title={state.canPaste ? t('执行粘贴') : t('请从目标应用用快捷键唤起后粘贴')}
-            disabled={!selected.length || !state.canPaste}
+            disabled={!canAct || !state.canPaste}
             onClick={() => void action('paste')}
           >
             <Send size={21} />
@@ -585,7 +629,7 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
           <IconButton
             className="round primary"
             title={t('悬浮中转')}
-            disabled={!selected.length}
+            disabled={!canAct}
             onClick={() => void action('station')}
           >
             <Pin size={21} />
@@ -620,8 +664,16 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
         </aside>
       </div>
       {selected.length > 1 && (
-        <div className="selection-status">
-          {t('已选择 {{v0}} 项 · Ctrl/Cmd+C 合并复制', { v0: selected.length })}
+        <div className="selection-status" role="status" data-over-limit={overLimit}>
+          {overLimit
+            ? t('已选择 {{v0}} 项，请将选择减少到 {{v1}} 项以内', {
+                v0: selected.length,
+                v1: MAX_ACTION_IDS,
+              })
+            : t('已选择 {{v0}} 项 · {{v1}} 合并复制', {
+                v0: selected.length,
+                v1: formatShortcut('CommandOrControl+C', state.platform),
+              })}
         </div>
       )}
       {context && (
@@ -702,5 +754,161 @@ export function ClipboardPanel({ query, board }: { query: string; board: boolean
         </ActionMenu>
       )}
     </div>
+  );
+}
+
+const ClipContent = memo(function ClipContent({
+  item,
+  index,
+  expanded,
+  detail,
+  dateTime,
+  task,
+  toggleExpanded,
+}: {
+  item: ClipSummary;
+  index: number;
+  expanded: boolean;
+  detail: ClipItem | undefined;
+  dateTime: Intl.DateTimeFormat;
+  task: OcrIndexTask | undefined;
+  toggleExpanded: (id: string) => void;
+}) {
+  const summary = clipPreview(item.text, CLIP_SUMMARY_LIMIT);
+  return (
+    <>
+      {item.kind === 'image' ? (
+        <div className="clip-picture">
+          <img
+            src={
+              expanded
+                ? `nexlet-image://local/${item.imagePath?.split(/[\\/]/).pop()}`
+                : item.thumbnail
+            }
+            alt={t('剪贴板图片')}
+            draggable={false}
+            className={expanded ? 'expanded' : ''}
+          />
+          <button
+            aria-expanded={expanded}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleExpanded(item.id);
+            }}
+          >
+            {expanded ? t('收起') : t('展开')}
+          </button>
+        </div>
+      ) : item.kind === 'files' ? (
+        <div className="clip-files">
+          <Files size={25} />
+          <div>
+            {item.files?.map((file) => (
+              <div key={file} title={file}>
+                {file.split(/[\\/]/).pop()}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <ClipText
+          summary={summary}
+          truncated={item.textLength > clipTextLength(summary)}
+          expanded={expanded}
+          detail={detail?.text}
+          onToggle={() => toggleExpanded(item.id)}
+        />
+      )}
+      {item.hasOcr && (
+        <pre className="clip-ocr">
+          {expanded && detail ? (
+            <PreviewText text={detail.ocrText || ''} />
+          ) : (
+            summary.split('\n').slice(1).join('\n')
+          )}
+        </pre>
+      )}
+      {task?.status === 'error' && (
+        <p className="settings-warning" role="alert">
+          {task.error}
+        </p>
+      )}
+      <div className="clip-meta">
+        <span>
+          <time dateTime={new Date(item.createdAt).toISOString()} title={t('最近复制或使用时间')}>
+            {dateTime.format(item.createdAt)}
+          </time>{' '}
+          · {relativeTime(item.createdAt)}
+        </span>
+        <span>
+          {item.hasHtml && <span>{t('富文本')}</span>}
+          {item.hasOcr && <span>OCR</span>}
+          {item.favorite && <Star size={13} fill="currentColor" aria-label={t('收藏')} />}
+          {item.kind === 'text'
+            ? t('{{v0}} 字符', { v0: item.textLength, count: item.textLength })
+            : item.kind === 'image'
+              ? `${item.width} × ${item.height}`
+              : t('{{v0}} 个文件', { v0: item.files?.length, count: item.files?.length })}
+          <em>{index + 1}</em>
+        </span>
+      </div>
+    </>
+  );
+});
+
+function ClipText({
+  summary,
+  truncated,
+  detail,
+  expanded,
+  onToggle,
+}: {
+  summary: string;
+  truncated: boolean;
+  detail?: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const preview = useRef<HTMLDivElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const node = preview.current;
+    if (!node || expanded || truncated) return;
+    const measure = () => setClipped(node.scrollHeight > node.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [summary, expanded, truncated]);
+  return (
+    <>
+      {expanded && detail && detail.length > expandedTextLimit && (
+        <p className="clip-preview-notice" role="status">
+          {t('仅预览部分内容，复制记录时会使用全文')}
+        </p>
+      )}
+      <div className="clip-preview">
+        <div ref={preview} className={`clip-text ${expanded ? 'expanded' : ''}`}>
+          {expanded && detail ? (
+            <PreviewText text={clipPreview(detail, expandedTextLimit)} />
+          ) : (
+            summary
+          )}
+        </div>
+        {(expanded || clipped || truncated) && (
+          <button
+            className="inline-expand"
+            aria-expanded={expanded}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle();
+            }}
+          >
+            {expanded ? t('收起') : t('展开')}
+            {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+        )}
+      </div>
+    </>
   );
 }

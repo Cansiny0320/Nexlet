@@ -34,10 +34,21 @@
 .productivity-list .scroll-panel > button.active {
   background: var(--selected);
 }
+.productivity-list .scroll-panel > button:hover:not(.active) {
+  background: var(--hover);
+}
+.productivity-list .scroll-panel > button.active strong {
+  color: var(--blue);
+}
+.productivity-list .scroll-panel > button strong {
+  font-weight: 600;
+}
 .productivity-list small,
 .productivity-editor .muted {
   color: var(--muted);
   font-size: 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .productivity-editor {
   min-width: 0;
@@ -63,6 +74,7 @@
 }
 .productivity-editor .tool-buttons {
   flex-wrap: wrap;
+  margin-bottom: 0;
 }
 .workspace-item {
   border: 1px solid var(--line);
@@ -77,12 +89,26 @@
   color: var(--muted);
   padding: 0 6px;
 }
+.workspace-item .form-row {
+  margin-bottom: 0;
+}
 .workspace-item textarea {
-  min-height: 55px;
+  min-height: 68px;
+  padding: 8px 10px;
+  line-height: 1.5;
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.workspace-item textarea:focus-visible {
+  border-color: var(--blue);
 }
 @media (max-width: 650px) {
   .productivity-columns {
-    grid-template-columns: 140px minmax(0, 1fr);
+    grid-template-columns: 166px minmax(0, 1fr);
     gap: 12px;
+  }
+  .productivity-list > .button {
+    padding-inline: 6px;
   }
 }

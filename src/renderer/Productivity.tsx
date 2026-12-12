@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, Play, ArrowUp, ArrowDown } from 'lucide-react';
-import { t } from '../shared/i18n';
+import { currentLocale, t } from '../shared/i18n';
 import {
   defaultProductivity,
   snippetVariables,
@@ -80,24 +80,55 @@ export function SnippetsPanel({ initial }: { initial: string }) {
       setPreview('');
     }
   }, [loaded, config, activated, initial]);
-  let variables: string[] = [],
-    templateError = '';
-  try {
-    variables = snippetVariables(draft.body);
-  } catch (error) {
-    templateError = errorText(error);
-  }
+  const locale = currentLocale();
+  const { variables, templateError } = useMemo(() => {
+    try {
+      return { variables: snippetVariables(draft.body), templateError: '' };
+    } catch (error) {
+      return { variables: [], templateError: errorText(error) };
+    }
+  }, [draft.body, locale]);
+  const groups = useMemo(
+    () => [...new Set(config.snippets.map((item) => item.group).filter(Boolean))].sort(),
+    [config.snippets],
+  );
+  const matches = useMemo(() => {
+    const term = query.toLowerCase();
+    return config.snippets.filter(
+      (item) =>
+        (!group || item.group === group) &&
+        (!term || `${item.name} ${item.group} ${item.body}`.toLowerCase().includes(term)),
+    );
+  }, [config.snippets, group, query]);
   const change = (patch: Partial<Snippet>) => {
     setDraft({ ...draft, ...patch });
     setPreview('');
     setError('');
   };
-  const select = (item: Snippet) => {
-    setDraft(item);
-    setValues({});
-    setPreview('');
-    setError('');
-  };
+  const select = useCallback(
+    (item: Snippet) => {
+      setDraft(item);
+      setValues({});
+      setPreview('');
+      setError('');
+    },
+    [setDraft, setValues, setPreview],
+  );
+  const buttons = useMemo(
+    () =>
+      matches.map((item) => (
+        <button
+          key={item.id}
+          className={draft.id === item.id ? 'active' : ''}
+          aria-current={draft.id === item.id || undefined}
+          onClick={() => select(item)}
+        >
+          <strong>{item.name}</strong>
+          {item.group && <small>{item.group}</small>}
+        </button>
+      )),
+    [matches, draft.id, select],
+  );
   const persist = async () => {
     try {
       const snippet = validateSnippet(draft);
@@ -133,31 +164,17 @@ export function SnippetsPanel({ initial }: { initial: string }) {
             onChange={(event) => setGroup(event.target.value)}
           >
             <option value="">{t('全部分组')}</option>
-            {[...new Set(config.snippets.map((item) => item.group).filter(Boolean))]
-              .sort()
-              .map((name) => (
-                <option key={name}>{name}</option>
-              ))}
+            {groups.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
           </select>
           <div className="scroll-panel">
-            {config.snippets
-              .filter(
-                (item) =>
-                  (!group || item.group === group) &&
-                  `${item.name} ${item.group} ${item.body}`
-                    .toLowerCase()
-                    .includes(query.toLowerCase()),
-              )
-              .map((item) => (
-                <button
-                  key={item.id}
-                  className={draft.id === item.id ? 'active' : ''}
-                  onClick={() => select(item)}
-                >
-                  <strong>{item.name}</strong>
-                  {item.group && <small>{item.group}</small>}
-                </button>
-              ))}
+            {buttons}
+            {loaded && !matches.length && (query || group) && (
+              <p className="no-match" role="status">
+                {t('没有匹配的短语')}
+              </p>
+            )}
           </div>
         </aside>
         <div className="productivity-editor scroll-panel">
@@ -417,7 +434,9 @@ export function WorkspacesPanel({ initial }: { initial: string }) {
                 }}
               >
                 <strong>{item.name}</strong>
-                <small>{t('{{v0}} 个项目', { v0: item.items.length })}</small>
+                <small>
+                  {t('{{v0}} 个项目', { v0: item.items.length, count: item.items.length })}
+                </small>
               </button>
             ))}
           </div>

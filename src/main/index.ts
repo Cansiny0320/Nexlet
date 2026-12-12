@@ -1,4 +1,5 @@
 import { hostProcedure, hostAuthorization, registerHostRpc, type HostRouter } from './host-rpc';
+import { MAX_ACTION_IDS } from '../shared/host-rpc';
 import { localizeCommand } from '../shared/localized-command';
 import { t, currentLocale, resolveLocale, setLocale, validLanguage } from '../shared/i18n';
 import { CommandRegistry } from './command-registry';
@@ -761,7 +762,10 @@ async function bootstrap() {
       startup: startup.cached(),
       pinned,
       recent,
-      commands: commands.map((c) => ({ ...c, icon: icons.get(c.id) || c.icon })),
+      commands: commands.map((command) => {
+        const icon = icons.get(command.id);
+        return icon && icon !== command.icon ? { ...command, icon } : command;
+      }),
       plugins: plugins.records(),
       shortcutError,
       catalogLoading: catalog.loading,
@@ -813,7 +817,7 @@ async function bootstrap() {
   function ids(value: unknown): string[] {
     if (
       !Array.isArray(value) ||
-      value.length > 256 ||
+      value.length > MAX_ACTION_IDS ||
       value.some((v) => typeof v !== 'string' || v.length > 150)
     )
       throw new Error(t('记录列表无效'));
@@ -1936,7 +1940,7 @@ async function bootstrap() {
             notify('clips');
           } else if (operation === 'favorite') {
             if (typeof args.value !== 'boolean') throw new Error(t('收藏值无效'));
-            for (const id of selected) await clipStore.favorite(id, args.value);
+            await clipStore.favorite(selected, args.value);
             if (args.value && store.settings().clipboardOcrFavorites)
               await clipboardOcr.enqueue(selected, true);
             notify('clips');

@@ -2,7 +2,6 @@ import { t } from '../shared/i18n';
 import { SettingsSelect } from './components/settings-select';
 import { ShortcutInput } from './components/shortcut-input';
 import { formatShortcut } from '../shared/shortcut-display';
-import { recordedShortcutKey } from '../shared/shortcut-recording';
 import { Button } from './components/ui/button';
 import { Switch } from './components/ui/switch';
 import { ClipboardControls } from './ClipboardControls';
@@ -61,23 +60,10 @@ export function SettingsPanel() {
           <ShortcutInput
             platform={state.platform}
             aria-label={t('全局快捷键')}
-            value={recording ? t('按下组合键…') : shortcut}
-            readOnly={recording}
+            value={shortcut}
+            recording={recording}
+            onRecordingEnd={() => setRecording(false)}
             onValueChange={setShortcut}
-            onKeyDown={(e) => {
-              if (!recording) return;
-              e.preventDefault();
-              if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
-              const keys = [
-                e.ctrlKey ? 'Control' : null,
-                e.metaKey ? (mac ? 'Command' : 'Super') : null,
-                e.altKey ? 'Alt' : null,
-                e.shiftKey ? 'Shift' : null,
-                recordedShortcutKey(e, state.platform),
-              ].filter(Boolean);
-              setShortcut(keys.join('+'));
-              setRecording(false);
-            }}
           />
           <Button variant="outline" onClick={() => setRecording(!recording)}>
             {recording ? t('取消') : t('录制')}

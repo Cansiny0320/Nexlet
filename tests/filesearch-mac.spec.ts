@@ -66,12 +66,24 @@ test('范围设置与真实 Spotlight 多关键词、扩展名查询', async () 
   const row = page.getByRole('option').filter({ hasText: 'Calculator.app' });
   await expect(row).toBeVisible();
   await expect(row).toContainText('/System/Applications');
+  await row.click();
+  const modified = page.locator('.file-info dd').last();
+  await expect(modified).toHaveText(/\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}/);
+  await expect(row.locator('.file-meta small')).toHaveText(
+    (await modified.innerText()).slice(0, -3),
+  );
+  await expect(page.getByRole('button', { name: '在 Finder 中显示', exact: true })).toBeVisible();
   await expect(page.locator('.file-search-footer')).toContainText('1 个搜索目录');
   await expect(page.locator('.toast')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/filesearch-mac.png' });
+  await page.getByRole('button', { name: '清除搜索' }).click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('');
+  await expect(page.getByLabel('文件信息')).toHaveCount(0);
 });
 
 test('真实结果支持打开、Finder 定位、复制路径与键盘选择', async () => {
+  await page.getByLabel('Spotlight 文件搜索').fill('Calc ulator ext:app');
   await app.evaluate(({ shell }) => {
     const state = globalThis as any;
     state.__fileActions = [];

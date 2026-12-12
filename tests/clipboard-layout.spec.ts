@@ -88,6 +88,47 @@ async function expectContiguousRows() {
     .toEqual([0, 0, 0]);
 }
 
+test('短多行文本可展开，浏览长文本后收起仍可看到该记录', async () => {
+  const page = await application.firstWindow();
+  await application.evaluate(async () => {
+    const n = (globalThis as any).__nexlet;
+    for (const [id, text] of [
+      ['short-lines', '第一行\n第二行\n第三行\n第四行'],
+      ['long-lines', '正文\n'.repeat(240) + '最后一行'],
+    ]) {
+      await n.clipStore.addClip({
+        id,
+        text,
+        kind: 'text',
+        hash: id,
+        createdAt: Date.now(),
+        favorite: false,
+      });
+    }
+    n.main.webContents.send('host-change', 'clips');
+  });
+  const short = page.locator('[data-clip-id="short-lines"]');
+  const textHeight = () => short.locator('.clip-text').evaluate((el) => el.clientHeight);
+  const collapsedHeight = await textHeight();
+  await short.getByRole('button', { name: '展开' }).click();
+  await expect(short.getByRole('button', { name: '收起' })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await expect.poll(textHeight).toBeGreaterThan(collapsedHeight);
+  const long = page.locator('[data-clip-id="long-lines"]');
+  await long.getByRole('button', { name: '展开' }).click();
+  await expect(long).toContainText('最后一行');
+  await long.evaluate((row) => {
+    const list = row.closest('.clipboard-list')!;
+    list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top + 3600;
+  });
+  await expect(long.getByRole('button', { name: '收起' })).toBeInViewport();
+  await long.getByRole('button', { name: '收起' }).click();
+  await expect(long.getByRole('button', { name: '展开' })).toBeInViewport({ ratio: 1 });
+  await expect(short).toBeInViewport();
+});
+
 test('resizing preserves measured heights for expanded images and unchanged file rows', async () => {
   const page = await application.firstWindow();
   const picture = page.locator('[data-clip-id="picture"]');

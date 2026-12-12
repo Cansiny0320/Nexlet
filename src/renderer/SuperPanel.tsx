@@ -1,6 +1,6 @@
 import type { PanelPatchInput } from '../shared/host-rpc';
 import { t } from '../shared/i18n';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronLeft,
@@ -18,6 +18,7 @@ import {
 import type { PanelItem, PanelState, PanelFolder } from '../shared/super-panel';
 import { panelCommands } from '../shared/super-panel';
 import { api, errorText, ToolIcon, IconButton } from './common';
+import { brandIcon } from './tool-artwork';
 
 export function SuperPanel() {
   const [state, setState] = useState<(PanelState & { theme: string }) | null>(null),
@@ -28,7 +29,7 @@ export function SuperPanel() {
     [adding, setAdding] = useState(false),
     [filter, setFilter] = useState(''),
     [editing, setEditing] = useState(false),
-    [rename, setRename] = useState(''),
+    [rename, setRename] = useState<string | null>(null),
     [selected, setSelected] = useState('');
   const [dragging, setDragging] = useState(''),
     [drop, setDrop] = useState<{ id: string; position: 'before' | 'after' | 'inside' } | null>(
@@ -38,6 +39,7 @@ export function SuperPanel() {
     actionRunning = useRef(false),
     lastInput = useRef<string | undefined>(undefined),
     wheelAt = useRef(0),
+    addButton = useRef<HTMLButtonElement>(null),
     root = useRef<HTMLDivElement>(null);
   latest.current = state;
   const refresh = useCallback(async () => {
@@ -49,6 +51,8 @@ export function SuperPanel() {
         lastInput.current = id;
         setTab(next.input ? 'matches' : 'favorites');
         setFolderId('');
+        setRename(null);
+        setFilter('');
         setPage(0);
         setAdding(false);
         setEditing(false);
@@ -128,21 +132,46 @@ export function SuperPanel() {
     pageCount = Math.max(1, Math.ceil(items.length / 12)),
     currentPage = Math.min(page, pageCount - 1),
     visible = items.slice(currentPage * 12, (currentPage + 1) * 12);
-  const commands = new Map(state?.commands.map((c) => [c.id, c]) || []),
-    known = new Set(panelCommands(state?.config.items || []).map((i) => i.commandId));
+  const commands = useMemo(() => new Map(state?.commands.map((c) => [c.id, c])), [state?.commands]);
+  const known = useMemo(
+    () => new Set(panelCommands(state?.config.items || []).map((i) => i.commandId)),
+    [state?.config.items],
+  );
+  const searchIndex = useMemo(
+    () =>
+      adding
+        ? state?.commands.map((command) => ({
+            command,
+            text: [command.name, ...command.keywords].join(' ').toLowerCase(),
+          }))
+        : undefined,
+    [adding, state?.commands],
+  );
+  const candidates = useMemo(() => {
+    if (!searchIndex) return [];
+    const needle = filter.trim().toLowerCase();
+    return (needle ? searchIndex.filter((item) => item.text.includes(needle)) : searchIndex).slice(
+      0,
+      100,
+    );
+  }, [searchIndex, filter]);
+  const finishAdding = useCallback(() => {
+    setAdding(false);
+    setFilter('');
+    addButton.current?.focus();
+  }, []);
   const changePage = (delta: number) => {
     setPage((p) => Math.max(0, Math.min(pageCount - 1, p + delta)));
     setSelected('');
   };
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (event.isComposing || event.repeat || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.keyCode === 229)
+        return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        if (adding) {
-          setAdding(false);
-          setFilter('');
-        } else if (rename) setRename('');
+        if (adding) finishAdding();
+        else if (rename !== null) setRename(null);
         else if (folderId) {
           setFolderId('');
           setPage(0);
@@ -151,12 +180,14 @@ export function SuperPanel() {
       }
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
         return;
+      if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) return;
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key)) return;
       const buttons = Array.from(
         root.current?.querySelectorAll<HTMLButtonElement>('[data-selectable]:not(:disabled)') || [],
       );
       if (!buttons.length) return;
       const index = buttons.findIndex((b) => b.dataset.selectable === selected);
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      if (event.key !== 'Enter') {
         event.preventDefault();
         const step = tab === 'favorites' ? 4 : 1,
           offset =
@@ -168,7 +199,7 @@ export function SuperPanel() {
                   ? -1
                   : 1;
         const target =
-          buttons[Math.max(0, Math.min(buttons.length - 1, (index < 0 ? 0 : index) + offset))];
+          buttons[index < 0 ? 0 : Math.max(0, Math.min(buttons.length - 1, index + offset))];
         setSelected(target.dataset.selectable || '');
         target.focus();
       } else if (event.key === 'Enter' && index >= 0) {
@@ -178,7 +209,7 @@ export function SuperPanel() {
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
-  }, [adding, rename, folderId, selected, tab, act]);
+  }, [adding, rename, folderId, selected, tab, act, finishAdding]);
   if (!state)
     return (
       <div className="super-panel loading-screen">
@@ -210,6 +241,7 @@ export function SuperPanel() {
         <button
           className={`panel-tile ${selected === item.id ? 'selected' : ''}`}
           data-selectable={item.id}
+          aria-current={selected === item.id || undefined}
           data-panel-command={item.kind === 'command' && !editing ? item.commandId : undefined}
           data-panel-item={item.id}
           disabled={item.kind === 'command' && !command && !editing}
@@ -224,6 +256,7 @@ export function SuperPanel() {
             setDrop(null);
           }}
           onMouseEnter={() => setSelected(item.id)}
+          onFocus={() => setSelected(item.id)}
           onContextMenu={(event) => {
             event.preventDefault();
             setEditing(true);
@@ -252,9 +285,9 @@ export function SuperPanel() {
                 .slice(0, 4)
                 .map((child) =>
                   commands.has(child.commandId) ? (
-                    <ToolIcon key={child.id} command={commands.get(child.commandId)!} size={16} />
+                    <ToolIcon key={child.id} command={commands.get(child.commandId)!} size={14} />
                   ) : (
-                    <FileText key={child.id} size={16} />
+                    <FileText key={child.id} size={14} />
                   ),
                 )}
             </span>
@@ -297,7 +330,7 @@ export function SuperPanel() {
       onMouseDown={() => void api('panel', { action: 'focus' })}
     >
       <header className="panel-header">
-        <span className="panel-brand">N</span>
+        <img src={brandIcon} width={24} height={24} alt="" draggable={false} />
         <strong>{t('超级面板')}</strong>
         <span className="flex-spacer" />
         <IconButton title={t('转到主搜索')} onClick={() => void act('launcher')}>
@@ -370,6 +403,7 @@ export function SuperPanel() {
               <Settings2 size={15} />
             </IconButton>
             <IconButton
+              ref={addButton}
               title={t('添加面板入口')}
               active={adding}
               onClick={() => {
@@ -399,32 +433,26 @@ export function SuperPanel() {
             onChange={(event) => setFilter(event.target.value)}
           />
           <div>
-            {state.commands
-              .filter((c) =>
-                [c.name, ...c.keywords].join(' ').toLowerCase().includes(filter.toLowerCase()),
-              )
-              .slice(0, 100)
-              .map((c) => (
-                <button
-                  className="panel-add-row"
-                  title={[c.name, c.subtitle].filter(Boolean).join('\n')}
-                  key={c.id}
-                  disabled={known.has(c.id)}
-                  onClick={() => void patch({ action: 'add', commandId: c.id })}
-                >
-                  <ToolIcon command={c} size={24} />
-                  <span>{c.name}</span>
-                  <small>{known.has(c.id) ? t('已添加') : t('添加')}</small>
-                </button>
-              ))}
+            {!candidates.length && (
+              <div className="panel-empty" role="status">
+                {t('没有匹配的功能')}
+              </div>
+            )}
+            {candidates.map(({ command: c }) => (
+              <button
+                className="panel-add-row"
+                title={[c.name, c.subtitle].filter(Boolean).join('\n')}
+                key={c.id}
+                disabled={known.has(c.id)}
+                onClick={() => void patch({ action: 'add', commandId: c.id })}
+              >
+                <ToolIcon command={c} size={24} />
+                <span>{c.name}</span>
+                <small>{known.has(c.id) ? t('已添加') : t('添加')}</small>
+              </button>
+            ))}
           </div>
-          <button
-            className="button"
-            onClick={() => {
-              setAdding(false);
-              setFilter('');
-            }}
-          >
+          <button className="button" onClick={finishAdding}>
             {t('完成添加')}
           </button>
         </div>
@@ -437,7 +465,9 @@ export function SuperPanel() {
                 className={`panel-match ${selected === c.id ? 'selected' : ''}`}
                 data-panel-command={c.id}
                 data-selectable={c.id}
+                aria-current={selected === c.id || undefined}
                 onMouseEnter={() => setSelected(c.id)}
+                onFocus={() => setSelected(c.id)}
                 onClick={() => void act('launch', c.id)}
                 aria-label={c.name}
                 title={[c.name, c.subtitle].filter(Boolean).join('\n')}
@@ -473,17 +503,18 @@ export function SuperPanel() {
                 title={t('返回面板首页')}
                 onClick={() => {
                   setFolderId('');
+                  setRename(null);
                   setPage(0);
                 }}
               >
                 <ChevronLeft size={16} />
               </IconButton>
-              {rename ? (
+              {rename !== null ? (
                 <form
                   onSubmit={(event) => {
                     event.preventDefault();
                     void patch({ action: 'rename', id: folder.id, name: rename });
-                    setRename('');
+                    setRename(null);
                   }}
                 >
                   <input
@@ -493,7 +524,7 @@ export function SuperPanel() {
                     value={rename}
                     onChange={(e) => setRename(e.target.value)}
                   />
-                  <button className="button" type="submit">
+                  <button className="button" type="submit" disabled={!rename.trim()}>
                     {t('保存')}
                   </button>
                 </form>
@@ -536,35 +567,39 @@ export function SuperPanel() {
               </button>
             </div>
           )}
-          <div className="panel-pagination">
-            <IconButton
-              title={t('上一页')}
-              disabled={currentPage === 0}
-              onClick={() => changePage(-1)}
-            >
-              <ChevronLeft size={14} />
-            </IconButton>
-            <span>
-              {currentPage + 1} / {pageCount}
-            </span>
-            <IconButton
-              title={t('下一页')}
-              disabled={currentPage === pageCount - 1}
-              onClick={() => changePage(1)}
-            >
-              <ChevronRight size={14} />
-            </IconButton>
-          </div>
+          {pageCount > 1 && (
+            <div className="panel-pagination">
+              <IconButton
+                title={t('上一页')}
+                disabled={currentPage === 0}
+                onClick={() => changePage(-1)}
+              >
+                <ChevronLeft size={14} />
+              </IconButton>
+              <span>
+                {currentPage + 1} / {pageCount}
+              </span>
+              <IconButton
+                title={t('下一页')}
+                disabled={currentPage === pageCount - 1}
+                onClick={() => changePage(1)}
+              >
+                <ChevronRight size={14} />
+              </IconButton>
+            </div>
+          )}
         </div>
       )}
-      <footer className="panel-footer">
-        <Grip size={12} />
-        <span>
-          {editing
-            ? t('拖拽排序 · 拖到图标中央建立文件夹')
-            : t('长按滑动选择 · 松开执行 · Esc 关闭')}
-        </span>
-      </footer>
+      {!adding && rename === null && (
+        <footer className="panel-footer">
+          <Grip size={12} />
+          <span>
+            {editing && tab === 'favorites'
+              ? t('拖拽排序 · 拖到图标中央建立文件夹')
+              : t('长按滑动选择 · 松开执行 · Esc 关闭')}
+          </span>
+        </footer>
+      )}
     </div>
   );
 }

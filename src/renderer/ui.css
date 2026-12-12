@@ -22,7 +22,7 @@
   --text-base: 14px;
   --color-background: var(--surface);
   --color-foreground: var(--text);
-  --color-primary: var(--blue);
+  --color-primary: var(--primary);
   --color-primary-foreground: #fff;
   --color-secondary: var(--selected);
   --color-secondary-foreground: var(--text);
@@ -69,11 +69,23 @@
   .settings-panel {
     background: var(--surface);
   }
-  .settings-panel :is(.ai-settings, .capability-settings) .settings-section-title {
+  .settings-panel .settings-section-title {
     color: var(--text);
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 600;
-    margin: 20px 0 12px;
+    margin: 24px 0 8px;
+    line-height: 22px;
+  }
+  .settings-panel > .settings-section-title:first-child {
+    margin-top: 0;
+  }
+  .settings-panel .settings-section-title svg {
+    color: var(--blue);
+  }
+  .settings-panel .setting-row p,
+  .settings-panel .setting-description {
+    font-size: 12px;
+    overflow-wrap: anywhere;
   }
   .ai-settings-heading {
     display: flex;
@@ -314,5 +326,13 @@
     .settings-panel .shortcut-control input {
       width: 145px;
     }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell button,
+  .app-shell .toggle i,
+  .app-shell [data-slot] {
+    transition: none;
   }
 }

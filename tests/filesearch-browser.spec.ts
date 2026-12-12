@@ -147,6 +147,41 @@ test('files use default open, explicit Explorer action works, deleted metadata r
   await expect(page.getByLabel('文件信息')).toContainText('已移动、删除或不存在');
 });
 
+test('焦点移动和 Enter 始终操作当前文件，筛选子目录不重复读取父目录', async () => {
+  await app.evaluate(({ shell }) => {
+    const g = globalThis as any;
+    const files = g.__nexlet.files;
+    const original = files.browse.bind(files);
+    g.__browseCalls = [];
+    g.__opened = [];
+    files.browse = (owner: number, file: string, filter: string, cursor?: string) => {
+      g.__browseCalls.push(file);
+      return original(owner, file, filter, cursor);
+    };
+    shell.openPath = async (file: string) => {
+      g.__opened.push(file);
+      return '';
+    };
+  });
+  await row('browser-fixture').dblclick();
+  await row('report.pdf').click();
+  await row('picture.png').focus();
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(() => app.evaluate(() => (globalThis as any).__opened))
+    .toEqual([path.join(root, 'picture.png')]);
+  await expect(row('picture.png')).toHaveAttribute('aria-selected', 'true');
+  await row('child').dblclick();
+  await expect(row('nested.txt')).toBeVisible();
+  await page.getByLabel('筛选当前文件夹').fill('NOTHERE');
+  await expect(page.getByText('当前文件夹没有匹配项')).toBeVisible();
+  expect(await app.evaluate(() => (globalThis as any).__browseCalls)).toEqual([
+    root,
+    path.join(root, 'child'),
+    path.join(root, 'child'),
+  ]);
+});
+
 test('large folders load more, stale details cannot overwrite the latest selection, access errors can return', async () => {
   await Promise.all(
     Array.from({ length: 205 }, (_, i) => writeFile(path.join(root, `entry-${i}.txt`), '')),

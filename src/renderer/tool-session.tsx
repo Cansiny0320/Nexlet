@@ -62,3 +62,21 @@ export function useBeforeDetach(callback: () => Promise<void>) {
 export function useRestoreBarrier() {
   return useContext(ToolSessionContext);
 }
+export function useRestoreCompletion(session: ToolSession | null) {
+  const finish = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!session || !Object.keys(session.initial).length) return;
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    finish.current = resolve;
+    session.restores.add(promise);
+    return () => {
+      resolve();
+      finish.current = null;
+      session.restores.delete(promise);
+    };
+  }, [session]);
+  return finish;
+}

@@ -34,14 +34,10 @@ function terms(command: Command): string[] {
   cache.set(key, result);
   return result;
 }
+const latinToken = /^[a-z]{4,32}$/;
 /** One edit or adjacent transposition, only for longer Latin tokens. */
 function near(word: string, value: string): boolean {
-  if (
-    !/^[a-z]{4,32}$/.test(word) ||
-    !/^[a-z]{4,32}$/.test(value) ||
-    Math.abs(word.length - value.length) > 1 ||
-    word[0] !== value[0]
-  )
+  if (word[0] !== value[0] || Math.abs(word.length - value.length) > 1 || !latinToken.test(value))
     return false;
   let i = 0,
     j = 0,
@@ -66,6 +62,10 @@ function near(word: string, value: string): boolean {
   }
   return edits + Number(i < word.length || j < value.length) <= 1;
 }
+function nearToken(word: string, value: string) {
+  if (!/\s/.test(value)) return near(word, value);
+  return value.split(/\s+/).some((token) => near(word, token));
+}
 export function searchCommands(
   commands: Command[],
   query: string,
@@ -73,75 +73,78 @@ export function searchCommands(
   limit = 60,
   preferences: Record<string, number> = {},
 ): Command[] {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const words = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => ({ word, fuzzy: latinToken.test(word) }));
   if (!words.length) return [];
-  return commands
-    .map((command) => {
-      const variants = terms(command);
-      let score = 0,
-        tier = 3;
-      for (const word of words) {
-        const matches = variants
-          .map((value, i) => {
-            const category =
-              value === word
-                ? 3
-                : value.startsWith(word)
-                  ? 2
-                  : value.includes(word)
-                    ? 1
-                    : value.split(/\s+/).some((token) => near(word, token))
-                      ? 0
-                      : -1;
-            return {
-              tier: category,
-              score: category < 0 ? 0 : (category + 1) * 300 - Math.min(i, 8) * 10,
-            };
-          })
-          .sort((a, b) => b.tier - a.tier || b.score - a.score);
-        const best = matches[0];
-        if (!best || best.tier < 0) return { command, score: 0, tier: -1 };
-        tier = Math.min(tier, best.tier);
-        score += best.score;
+  const ranked: { command: Command; score: number; tier: number }[] = [];
+  for (const command of commands) {
+    const variants = terms(command);
+    let score = 0,
+      tier = 3;
+    for (const { word, fuzzy } of words) {
+      let best = -1,
+        position = 0;
+      for (let i = 0; i < variants.length; i++) {
+        const value = variants[i];
+        if (value === word) {
+          best = 3;
+          position = i;
+          break;
+        }
+        if (best < 2 && value.startsWith(word)) best = 2;
+        else if (best < 1 && value.includes(word)) best = 1;
+        else if (best < 0 && fuzzy && nearToken(word, value)) best = 0;
+        else continue;
+        position = i;
       }
-      const position = recent.indexOf(command.id);
-      return {
-        command,
-        tier,
-        score:
-          score +
-          (position >= 0 ? Math.max(0, 20 - position) : 0) +
-          Math.min(80, Math.max(0, preferences[command.id] || 0)),
-      };
-    })
-    .filter((item) => item.tier >= 0)
-    .sort(
-      (a, b) =>
-        b.tier - a.tier ||
-        b.score - a.score ||
-        a.command.name.localeCompare(b.command.name, formatLocale()),
-    )
-    .slice(0, limit)
-    .map((item) => item.command);
+      tier = Math.min(tier, best);
+      if (tier < 0) break;
+      score += (best + 1) * 300 - Math.min(position, 8) * 10;
+    }
+    if (tier < 0) continue;
+    const position = recent.indexOf(command.id);
+    if (position >= 0) score += Math.max(0, 20 - position);
+    score += Math.min(80, Math.max(0, preferences[command.id] || 0));
+    ranked.push({ command, tier, score });
+  }
+  if (ranked.length > 1) {
+    const { compare } = new Intl.Collator(formatLocale());
+    ranked.sort(
+      (a, b) => b.tier - a.tier || b.score - a.score || compare(a.command.name, b.command.name),
+    );
+  }
+  return ranked.slice(0, limit).map((item) => item.command);
 }
-export function highlightRanges(value: string, query: string): [number, number][] {
+export function prepareHighlightQuery(query: string) {
+  const compact = query.trim().toLowerCase();
+  return { compact, words: new Set(compact.split(/\s+/)) };
+}
+export function highlightRanges(
+  value: string,
+  query: string | ReturnType<typeof prepareHighlightQuery>,
+): [number, number][] {
+  const { compact, words } = typeof query === 'string' ? prepareHighlightQuery(query) : query;
+  if (!compact) return [];
   const normalized = value.toLowerCase(),
     ranges: [number, number][] = [];
-  for (const word of query.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
+  for (const word of words) {
     let start = normalized.indexOf(word);
     while (start >= 0) {
       ranges.push([start, start + word.length]);
       start = normalized.indexOf(word, start + word.length);
     }
   }
-  if (!ranges.length && query.trim()) {
-    const compact = query.trim().toLowerCase();
+  if (!ranges.length) {
     if (/\p{Script=Han}/u.test(value)) {
       const full = pinyin(value, { toneType: 'none', type: 'array' }).join('').toLowerCase();
       const initials = pinyin(value, { pattern: 'first', type: 'array' }).join('').toLowerCase();
       if (full.includes(compact) || initials.includes(compact)) return [[0, value.length]];
     }
-    if (normalized.split(/\s+/).some((word) => near(compact, word))) return [[0, value.length]];
+    if (latinToken.test(compact) && nearToken(compact, normalized)) return [[0, value.length]];
   }
   ranges.sort((a, b) => a[0] - b[0]);
   const merged: [number, number][] = [];

@@ -88,5 +88,10 @@ describe('translation quality', () => {
     expect(en.t('{{v0}} 字符', { v0: '1,000', count: 1000 })).toBe('1,000 characters');
     expect(en.t('{{v0}} 分钟前', { v0: 1, count: 1 })).toBe('1 minute ago');
     expect(en.t('{{v0}} 分钟前', { v0: 2, count: 2 })).toBe('2 minutes ago');
+    expect(en.t('OCR 队列：{{v0}} 张图片', { v0: 1, count: 1 })).toBe('OCR queue: 1 image');
+    expect(en.t('OCR 队列：{{v0}} 张图片', { v0: 2, count: 2 })).toBe('OCR queue: 2 images');
+    expect(en.t('{{v0}} 个项目', { v0: 1, count: 1 })).toBe('1 item');
+    expect(en.t(' · {{v0}} 个搜索目录', { v0: 1, count: 1 })).toBe(' · 1 search folder');
+    expect(en.t(' · {{v0}} 个索引目录', { v0: 2, count: 2 })).toBe(' · 2 indexed folders');
   });
 });

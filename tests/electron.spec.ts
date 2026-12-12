@@ -173,8 +173,13 @@ test('计算稿纸续算、备注、锁定与恢复', async () => {
   await open('计算稿纸');
   await page.getByRole('button', { name: '新稿纸', exact: true }).click();
   const first = page.getByRole('textbox', { name: '第 1 行计算公式' });
+  await first.fill('1+'.repeat(72) + '2');
+  await expect(page.locator('output').first()).toHaveText('74');
+  expect(await first.evaluate((field) => field.scrollHeight - field.clientHeight)).toBeLessThan(2);
   await first.fill('128*3');
   await expect(page.locator('output').first()).toHaveText('384');
+  await first.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await expect(page.getByRole('textbox', { name: '第 2 行计算公式' })).toHaveValue('');
   await first.press('Enter');
   const second = page.getByRole('textbox', { name: '第 2 行计算公式' });
   await expect(second).toHaveValue('384');
@@ -268,9 +273,17 @@ test('附加工具正常输入、错误输入与深色主题', async () => {
   await page.screenshot({ path: path.join(root, 'test-results', 'json-format.png') });
   await page.getByRole('button', { name: '全部折叠', exact: true }).click();
   await expect(page.getByLabel('JSON 解析结果')).not.toContainText('9007199254740993');
+  await page.getByRole('button', { name: '展开 根节点' }).click();
+  await expect(page.getByLabel('JSON 解析结果')).toContainText('9007199254740993');
+  await page.getByRole('button', { name: '全部折叠', exact: true }).click();
+  await expect(page.getByLabel('JSON 解析结果')).not.toContainText('9007199254740993');
+  await page.getByRole('button', { name: '全部展开', exact: true }).click();
+  await expect(page.getByLabel('JSON 解析结果')).toContainText('Nexlet');
   await page.getByRole('textbox', { name: 'JSON 输入', exact: true }).fill('{oops');
   await expect(page.locator('.has-error')).toBeVisible();
   await page.getByRole('tab', { name: 'JSON 对比', exact: true }).click();
+  await expect(page.locator('.json-error')).toHaveCount(0);
+  await expect(page.locator('.json-toolbar .result-actions')).toHaveCount(0);
   await page
     .getByRole('textbox', { name: '原始 JSON', exact: true })
     .fill('{"name":"old","deleted":true}');
@@ -289,7 +302,8 @@ test('附加工具正常输入、错误输入与深色主题', async () => {
   );
   await page.getByRole('textbox', { name: '工具输入' }).fill('!!!');
   await page.getByRole('button', { name: '解码', exact: true }).click();
-  await expect(page.locator('.has-error')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('Base64');
+  await expect(page.getByRole('textbox', { name: '工具结果' })).toHaveValue('');
   await open('时间戳');
   await page.getByRole('textbox', { name: 'Unix 时间戳' }).fill('0');
   await expect(page.locator('output').nth(1)).toHaveText('1970-01-01T00:00:00.000Z');
