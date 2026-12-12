@@ -99,7 +99,7 @@ test('列表刷新时静止的鼠标不覆盖键盘默认选中项，实际移�
     window.nexlet.call('commandConfig', { action: 'layout', value: 'list' }),
   );
   const input = page.locator('.launcher-input');
-  const finish = await observeLauncherSelection(page);
+  const trace = await observeLauncherSelection(page);
   try {
     await input.fill('1+');
     const translation = page.locator(
@@ -119,12 +119,12 @@ test('列表刷新时静止的鼠标不覆盖键盘默认选中项，实际移�
     );
     await expect(calculation).toHaveClass(/selected/);
     // Windows can synthesize a zero-movement event after the window resizes.
-    await clipboard.dispatchEvent('mousemove', { movementX: 0, movementY: 0 });
+    await trace.stationaryMove(clipboard);
     await expect(calculation).toHaveClass(/selected/);
     await input.hover();
     await clipboard.hover();
     await expect(clipboard).toHaveClass(/selected/);
   } finally {
-    await finish();
+    await trace.finish();
   }
 });

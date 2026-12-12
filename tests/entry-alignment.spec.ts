@@ -266,7 +266,7 @@ test('固定与最近不重复，固定排序和最近单项移除；列表选�
   const search = page.locator('.launcher-input');
   await search.fill('json');
   await expect(page.locator('.tool-row.selected')).toHaveAttribute('data-command-id', 'tool:json');
-  const finish = await observeLauncherSelection(page);
+  const trace = await observeLauncherSelection(page);
   try {
     await page.getByRole('button', { name: '清除搜索' }).click();
     await expect(page.getByRole('button', { name: '全部 >', exact: true })).toBeInViewport({
@@ -274,7 +274,7 @@ test('固定与最近不重复，固定排序和最近单项移除；列表选�
     });
     await expect(page.locator('.tool-row').first()).toHaveAttribute('aria-current', 'true');
   } finally {
-    await finish();
+    await trace.finish();
   }
   await call('launch', { id: 'tool:encoding' });
   await home();

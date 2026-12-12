@@ -55,7 +55,7 @@ test('全部工具和展开的最近使用补齐图标，读取失败保留占�
       return nativeImage.createFromPath(file).toDataURL();
     }, path.resolve('assets/icon.png'));
     await expect(page.locator('.launcher-footer')).toContainText('86 个应用');
-    const finish = await observeLauncherSelection(page);
+    const trace = await observeLauncherSelection(page);
     try {
       await page.getByRole('button', { name: '全部 >', exact: true }).click();
       await expect(page.locator('.launcher-input')).toBeFocused();
@@ -64,7 +64,7 @@ test('全部工具和展开的最近使用补齐图标，读取失败保留占�
         'true',
       );
     } finally {
-      await finish();
+      await trace.finish();
     }
     await expect(
       page
