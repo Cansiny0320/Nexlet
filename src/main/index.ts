@@ -969,7 +969,9 @@ async function bootstrap() {
               detail:
                 c.id === 'system:action:sleep'
                   ? t('电脑将进入睡眠状态。')
-                  : t('请先保存正在编辑的内容。'),
+                  : c.id === 'system:action:hibernate'
+                    ? t('电脑将进入休眠状态。')
+                    : t('请先保存正在编辑的内容。'),
             });
             return response === 0;
           }),

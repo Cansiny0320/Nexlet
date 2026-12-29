@@ -11,6 +11,10 @@
       "source": "sleep.png"
     },
     {
+      "id": "hibernate",
+      "source": "hibernate.png"
+    },
+    {
       "id": "restart",
       "source": "restart.png"
     },

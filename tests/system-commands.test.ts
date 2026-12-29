@@ -58,10 +58,18 @@ describe('系统关键词矩阵', () => {
       );
     });
   }
+  it.each(['休眠', 'Hibernate', 'hibernation', 'xiumian', 'xm'])(
+    'Windows 搜索 %s 首选休眠',
+    (query) => {
+      const commands = systemCommands('win32', '10.0.22631');
+      expect(searchCommands(commands, query)[0]?.id).toBe('system:action:hibernate');
+    },
+  );
   it('按平台和 Windows 版本过滤，设置 URI 不能落入其他平台', () => {
     expect(systemCommands('linux', '6.0')).toEqual([]);
     const mac = systemCommands('darwin', '25.5');
     const win = systemCommands('win32', '10.0.22631');
+    expect(mac.some((c) => c.action === 'hibernate')).toBe(false);
     expect(
       mac.filter((c) => c.url).every((c) => c.url!.startsWith('x-apple.systempreferences:')),
     ).toBe(true);

@@ -50,24 +50,34 @@ describe('Windows 原生睡眠权限与资源管理', () => {
     expect(f.AdjustTokenPrivileges.mock.calls[1][2]).toBe(f.AdjustTokenPrivileges.mock.calls[0][4]);
     expect(f.CloseHandle).toHaveBeenCalledWith('token');
   });
-  it('没有睡眠权限时拒绝执行并关闭 token', async () => {
+  it('休眠设置 Hibernate 标志，保留唤醒事件并还原权限', async () => {
+    await run('hibernate');
+    const f = mocks.functions;
+    expect(f.SetSuspendState.async).toHaveBeenCalledExactlyOnceWith(1, 0, 0, expect.any(Function));
+    expect(f.AdjustTokenPrivileges.mock.calls[1][2]).toBe(f.AdjustTokenPrivileges.mock.calls[0][4]);
+    expect(f.CloseHandle).toHaveBeenCalledWith('token');
+  });
+  it.each(['sleep', 'hibernate'] as const)('%s 缺少权限时拒绝执行并关闭 token', async (action) => {
     await run('lock');
     const f = mocks.functions;
     f.GetLastError.mockReturnValue(1300);
-    await expect(run('sleep')).rejects.toThrow('1300');
+    await expect(run(action)).rejects.toThrow(action === 'sleep' ? /睡眠.*1300/ : /休眠.*1300/);
     expect(f.SetSuspendState.async).not.toHaveBeenCalled();
     expect(f.CloseHandle).toHaveBeenCalledWith('token');
   });
-  it('系统拒绝睡眠时仍恢复权限并允许重试', async () => {
+  it.each(['sleep', 'hibernate'] as const)('系统拒绝 %s 时仍恢复权限并允许重试', async (action) => {
     await run('lock');
     const f = mocks.functions;
     f.SetSuspendState.async.mockImplementationOnce(
       (_a: number, _b: number, _c: number, cb: Function) => cb(null, 0),
     );
-    await expect(run('sleep')).rejects.toThrow('未接受睡眠请求');
+    await expect(run(action)).rejects.toThrow(
+      action === 'sleep' ? '未接受睡眠请求' : '未接受休眠请求',
+    );
+    expect(f.SetSuspendState.async).toHaveBeenCalledOnce();
     expect(f.AdjustTokenPrivileges).toHaveBeenCalledTimes(2);
     expect(f.CloseHandle).toHaveBeenCalledOnce();
-    await run('sleep');
+    await run(action);
     expect(f.CloseHandle).toHaveBeenCalledTimes(2);
   });
   it('锁屏检查 Win32 返回值；token 打开或查询失败不泄漏资源', async () => {

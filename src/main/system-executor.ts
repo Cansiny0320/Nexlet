@@ -20,7 +20,8 @@ export function createSystemExecutor(platform = process.platform): SystemExecuto
     open: (url) => shell.openExternal(url),
     async execute(action: SystemAction) {
       if (platform === 'win32') {
-        if (action === 'lock' || action === 'sleep') return windowsPowerAction(action);
+        if (action === 'lock' || action === 'sleep' || action === 'hibernate')
+          return windowsPowerAction(action);
         const system = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
         if (action === 'desktop') {
           await exec(
@@ -46,7 +47,7 @@ export function createSystemExecutor(platform = process.platform): SystemExecuto
         }
         return;
       }
-      if (platform === 'darwin') {
+      if (platform === 'darwin' && action !== 'hibernate') {
         if (action === 'sleep') {
           await exec('/usr/bin/pmset', ['sleepnow'], { timeout: 10000 });
           return;

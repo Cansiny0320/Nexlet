@@ -22,7 +22,7 @@ function loadNative() {
 }
 let native: ReturnType<typeof loadNative> | undefined;
 
-export async function windowsPowerAction(action: 'lock' | 'sleep'): Promise<void> {
+export async function windowsPowerAction(action: 'lock' | 'sleep' | 'hibernate'): Promise<void> {
   if (process.platform !== 'win32') throw Error(t('此操作仅支持 Windows'));
   const api = (native ??= loadNative());
   const failure = () => Error(t('Windows 系统操作失败（错误 {{v0}}）', { v0: api.lastError() }));
@@ -30,6 +30,7 @@ export async function windowsPowerAction(action: 'lock' | 'sleep'): Promise<void
     if (!api.lock()) throw failure();
     return;
   }
+  const hibernate = action === 'hibernate';
   // SetSuspendState requires SeShutdownPrivilege. Enable only the existing
   // token privilege, preserve its previous attributes, then restore and close.
   const token: unknown[] = [null];
@@ -48,16 +49,26 @@ export async function windowsPowerAction(action: 'lock' | 'sleep'): Promise<void
     // A nonzero return can still mean ERROR_NOT_ALL_ASSIGNED.
     const error = api.lastError() as number;
     previous = saved;
-    if (error) throw Error(t('Windows 无法取得睡眠权限（错误 {{v0}}）', { v0: error }));
-    await new Promise<void>((resolve, reject) => {
+    if (error)
+      throw Error(
+        hibernate
+          ? t('Windows 无法取得休眠权限（错误 {{v0}}）', { v0: error })
+          : t('Windows 无法取得睡眠权限（错误 {{v0}}）', { v0: error }),
+      );
+    const accepted = await new Promise<number>((resolve, reject) => {
       // The call may finish only after wake. Don't block Electron's main thread.
       // GetLastError belongs to the worker thread, so don't read it on the JS thread.
-      api.suspend.async(0, 0, 0, (error: Error | null, accepted: number) => {
+      api.suspend.async(hibernate ? 1 : 0, 0, 0, (error: Error | null, result: number) => {
         if (error) reject(error);
-        else if (!accepted) reject(Error(t('Windows 未接受睡眠请求，请检查电源策略与睡眠支持')));
-        else resolve();
+        else resolve(result);
       });
     });
+    if (!accepted)
+      throw Error(
+        hibernate
+          ? t('Windows 未接受休眠请求，请检查是否已启用休眠以及电源策略是否允许休眠')
+          : t('Windows 未接受睡眠请求，请检查电源策略与睡眠支持'),
+      );
   } finally {
     try {
       if (previous && !api.adjustPrivileges(token[0], 0, previous, 0, null, null)) throw failure();

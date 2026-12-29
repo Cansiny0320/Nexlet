@@ -173,6 +173,35 @@ test.describe('系统搜索与执行结果', () => {
     await expect(call('launch', { id: 'system:action:sleep;shutdown' })).rejects.toThrow('不存在');
   });
 
+  test('Windows 休眠可单独搜索，取消后保留输入，确认后仅执行休眠', async () => {
+    test.skip(process.platform !== 'win32', '休眠仅支持 Windows');
+    const recent = (await call('state')).recent;
+    const input = page.locator('.launcher-input');
+    await input.fill('休眠');
+    const hibernate = page.getByRole('button', { name: '休眠', exact: true });
+    await hibernate.click();
+    await expect
+      .poll(() => app.evaluate(() => (globalThis as any).lastSystemDialog))
+      .toMatchObject({
+        message: '确定要执行「休眠」吗？',
+        detail: '电脑将进入休眠状态。',
+        cancelId: 1,
+      });
+    await expect(input).toHaveValue('休眠');
+    expect((await call('state')).recent).toEqual(recent);
+    expect(await app.evaluate(() => (globalThis as any).systemCalls)).toEqual([]);
+    await app.evaluate(() => {
+      (globalThis as any).confirmResponse = 0;
+    });
+    await input.fill('xiumian');
+    await hibernate.click();
+    await expect.poll(visible).toBe(false);
+    expect(await app.evaluate(() => (globalThis as any).systemCalls)).toEqual([
+      ['action', 'hibernate'],
+    ]);
+    expect((await call('state')).recent[0]).toBe('system:action:hibernate');
+  });
+
   test('系统失败保留窗口、输入、最近使用，随后可以重试', async () => {
     const recent = (await call('state')).recent;
     await app.evaluate(() => {

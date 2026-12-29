@@ -12,13 +12,18 @@ function fixture(platform: 'darwin' | 'win32' = 'darwin') {
   return { service, execute, open, confirm };
 }
 describe('系统执行边界', () => {
-  it.each(['darwin', 'win32'] as const)('%s 取消不执行，重试允许执行', async (platform) => {
+  it.each([
+    ['darwin', 'sleep'],
+    ['win32', 'sleep'],
+    ['win32', 'hibernate'],
+  ] as const)('%s %s 取消不执行，重试允许执行', async (platform, action) => {
     const f = fixture(platform);
     f.confirm.mockResolvedValueOnce(false);
-    expect(await f.service.launch('system:action:sleep', f.confirm)).toBe(false);
+    expect(await f.service.launch('system:action:' + action, f.confirm)).toBe(false);
     expect(f.execute).not.toHaveBeenCalled();
-    expect(await f.service.launch('system:action:sleep', f.confirm)).toBe(true);
-    expect(f.execute).toHaveBeenCalledWith('sleep');
+    expect(await f.service.launch('system:action:' + action, f.confirm)).toBe(true);
+    expect(f.confirm).toHaveBeenCalledTimes(2);
+    expect(f.execute).toHaveBeenCalledExactlyOnceWith(action);
   });
   it.each(['sleep', 'restart', 'shutdown', 'logout'])('%s 必须确认', async (action) => {
     const f = fixture();
@@ -33,6 +38,7 @@ describe('系统执行边界', () => {
     const f = fixture();
     for (const id of [
       'system:action:sleep && shutdown',
+      'system:action:hibernate',
       'ms-settings:sound',
       'system:settings:tabletmode',
       'unknown',

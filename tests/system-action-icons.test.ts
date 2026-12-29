@@ -10,7 +10,7 @@ it.each(['win32', 'darwin'])(
     const actions = systemCommands(platform, platform === 'win32' ? '10.0.22631' : '22.0.0').filter(
       (c) => c.id.startsWith('system:action:'),
     );
-    expect(actions).toHaveLength(6);
+    expect(actions).toHaveLength(platform === 'win32' ? 7 : 6);
     const sources = new Set<string>();
     for (const command of actions) {
       const markup = renderToStaticMarkup(

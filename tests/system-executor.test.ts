@@ -51,9 +51,9 @@ describe('平台系统执行参数与失败行为（不调用真实系统操作�
     await executor.execute('lock');
     expect(mocks.exec.mock.calls[0][1][1]).toContain('control down, command down');
   });
-  it('Windows 睡眠走原生 API，shutdown 参数不强制关闭应用', async () => {
+  it('Windows 睡眠与休眠走原生 API，shutdown 参数不强制关闭应用', async () => {
     const executor = createSystemExecutor('win32');
-    for (const action of ['sleep', 'lock'] as const) {
+    for (const action of ['sleep', 'hibernate', 'lock'] as const) {
       await executor.execute(action);
       expect(mocks.power).toHaveBeenLastCalledWith(action);
     }
@@ -72,6 +72,13 @@ describe('平台系统执行参数与失败行为（不调用真实系统操作�
     }
     await executor.execute('desktop');
     expect(mocks.exec.mock.calls.at(-1)![1].at(-1)).toContain('ToggleDesktop()');
+  });
+  it('其他平台拒绝休眠请求', async () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      await expect(createSystemExecutor(platform).execute('hibernate')).rejects.toThrow('不支持');
+    }
+    expect(mocks.exec).not.toHaveBeenCalled();
+    expect(mocks.power).not.toHaveBeenCalled();
   });
   it('进程和 URI 失败向上抛出，不启动 shell 拼接用户输入', async () => {
     mocks.exec.mockRejectedValue(Error('access denied'));

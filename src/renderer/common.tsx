@@ -25,6 +25,7 @@ import {
   FileSearch,
   LockKeyhole,
   Moon,
+  Snowflake,
   RotateCw,
   Power,
   LogOut,
@@ -91,6 +92,7 @@ const icons: Record<string, typeof ClipboardList> = {
 const systemIcons: Record<string, typeof Settings> = {
   lock: LockKeyhole,
   sleep: Moon,
+  hibernate: Snowflake,
   restart: RotateCw,
   shutdown: Power,
   logout: LogOut,

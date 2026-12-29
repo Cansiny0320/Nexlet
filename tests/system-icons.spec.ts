@@ -62,6 +62,7 @@ test('系统设置内置图标覆盖最近、固定和搜索', async () => {
     // Only render power/session actions; never execute them during visual checks.
     await page.locator('.launcher-input').fill('');
     const actions = ['lock', 'sleep', 'restart', 'shutdown', 'logout', 'desktop'];
+    if (process.platform === 'win32') actions.push('hibernate');
     await app.evaluate((_, ids) => {
       const n = (globalThis as any).__nexlet;
       n.store.set(
@@ -72,7 +73,7 @@ test('系统设置内置图标覆盖最近、固定和搜索', async () => {
       n.main.webContents.send('host-change', 'state');
     }, actions);
     const actionImages = page.locator('[data-command-id^="system:action:"] .tool-image');
-    await expect(actionImages).toHaveCount(6);
+    await expect(actionImages).toHaveCount(actions.length);
     for (let index = 0; index < actions.length; index++) {
       await expect
         .poll(() => actionImages.nth(index).evaluate((el) => (el as HTMLImageElement).naturalWidth))
@@ -81,10 +82,10 @@ test('系统设置内置图标覆盖最近、固定和搜索', async () => {
     const actionSources = await actionImages.evaluateAll((images) =>
       images.map((image) => (image as HTMLImageElement).src),
     );
-    expect(new Set(actionSources).size).toBe(6);
+    expect(new Set(actionSources).size).toBe(actions.length);
     await page.screenshot({ path: 'test-results/system-actions-dark.png' });
     await call('settings', { theme: 'light', hideOnBlur: false });
-    await expect(actionImages).toHaveCount(6);
+    await expect(actionImages).toHaveCount(actions.length);
     expect(
       await actionImages.evaluateAll((images) =>
         images.map((image) => (image as HTMLImageElement).src),

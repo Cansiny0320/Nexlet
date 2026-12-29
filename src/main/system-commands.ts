@@ -2,7 +2,14 @@ import { t } from '../shared/i18n';
 import { commandNames } from '../shared/localized-command';
 import type { Command } from '../shared/types';
 
-export type SystemAction = 'lock' | 'sleep' | 'restart' | 'shutdown' | 'logout' | 'desktop';
+export type SystemAction =
+  | 'lock'
+  | 'sleep'
+  | 'hibernate'
+  | 'restart'
+  | 'shutdown'
+  | 'logout'
+  | 'desktop';
 export interface SystemCommand extends Command {
   url?: string;
   action?: SystemAction;
@@ -278,6 +285,7 @@ const macSettings: Setting[] = [
 const actions: { action: SystemAction; name: string; keywords: string[]; confirm?: boolean }[] = [
   { action: 'lock', name: '锁屏', keywords: ['lock', 'lock screen', '锁定电脑'] },
   { action: 'sleep', name: '睡眠', keywords: ['sleep', '挂起'], confirm: true },
+  { action: 'hibernate', name: '休眠', keywords: ['hibernate', 'hibernation'], confirm: true },
   { action: 'restart', name: '重启', keywords: ['restart', 'reboot', '重新启动'], confirm: true },
   {
     action: 'shutdown',
@@ -317,15 +325,17 @@ export function systemCommands(platform: string, release: string): SystemCommand
       color: '#778596',
       url: (platform === 'darwin' ? 'x-apple.systempreferences:' : 'ms-settings:') + target,
     })),
-    ...actions.map(({ action, name, keywords, confirm }) => ({
-      id: 'system:action:' + action,
-      name: t(name),
-      subtitle: `${t(name)} · ${t(confirm ? '确认后执行' : '系统操作')}`,
-      kind: 'system' as const,
-      keywords: [...keywords, ...commandNames(name)],
-      color: '#687b94',
-      action,
-      confirm,
-    })),
+    ...actions
+      .filter(({ action }) => action !== 'hibernate' || platform === 'win32')
+      .map(({ action, name, keywords, confirm }) => ({
+        id: 'system:action:' + action,
+        name: t(name),
+        subtitle: `${t(name)} · ${t(confirm ? '确认后执行' : '系统操作')}`,
+        kind: 'system' as const,
+        keywords: [...keywords, ...commandNames(name)],
+        color: '#687b94',
+        action,
+        confirm,
+      })),
   ];
 }
