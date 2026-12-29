@@ -437,6 +437,68 @@ test('剪贴板收到新记录时回到顶部并选中最新记录', async () =>
   }
 });
 
+test('重新打开剪贴板时仅在当前筛选有新记录时回到顶部', async () => {
+  const page = await application.firstWindow();
+  const open = () => page.getByRole('button', { name: '剪贴板', exact: true }).first().click();
+  const search = page.getByLabel('搜索剪贴板');
+  const text = page.getByRole('button', { name: '文本', exact: true });
+  const list = page.locator('.clipboard-list');
+  const scrollTop = () => list.evaluate((node) => node.scrollTop);
+  const reopenAfterCopy = async (id: string) => {
+    await page.getByRole('button', { name: '返回首页', exact: true }).click();
+    await expect(page.locator('.launcher-input')).toBeVisible();
+    await application.evaluate((_, id) => {
+      const { store, main } = (globalThis as any).__nexlet;
+      store.addClip({
+        id,
+        hash: id,
+        kind: 'text',
+        text: id,
+        createdAt: Date.now(),
+        favorite: false,
+      });
+      main.webContents.send('host-change', 'clips');
+    }, id);
+    await open();
+    await expect(search).toHaveValue('history');
+    await expect(text).toHaveAttribute('aria-pressed', 'true');
+  };
+  await application.evaluate(() => {
+    const { store } = (globalThis as any).__nexlet;
+    for (let i = 0; i < 100; i++) {
+      const id = 'history-' + i;
+      store.addClip({
+        id,
+        hash: id,
+        kind: 'text',
+        text: id,
+        createdAt: Date.now(),
+        favorite: false,
+      });
+    }
+  });
+  await open();
+  await text.click();
+  await search.fill('history');
+  await expect(list.locator('[data-clip-id="history-99"]')).toBeInViewport();
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  const old = list.locator('[data-clip-id="history-0"]');
+  await old.click();
+  await expect(old).toHaveAttribute('aria-selected', 'true');
+
+  await reopenAfterCopy('unrelated');
+  await expect(old).toHaveAttribute('aria-selected', 'true');
+  await expect(old).toBeInViewport();
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+
+  await reopenAfterCopy('history-new');
+  await expect(list.locator('.clip-item.selected')).toHaveAttribute('data-clip-id', 'history-new');
+  await expect(list.locator('[data-clip-id="history-new"]')).toBeInViewport();
+  await expect.poll(scrollTop).toBe(0);
+});
+
 test('图片异步加载及展开收起后重新测量行高，不覆盖相邻记录', async () => {
   const page = await application.firstWindow();
   const imagePath = await application.evaluate(

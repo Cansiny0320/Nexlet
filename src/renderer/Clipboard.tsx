@@ -114,6 +114,8 @@ export function ClipboardPanel({
     setClock(Date.now());
   }, [state.settings.clipboardPausedUntil]);
   const [savedCursorId, setSavedCursorId] = useToolState('cursorId', '');
+  const [savedLatestTime, setSavedLatestTime] = useToolState('latestCreatedAt', 0);
+  const restoredLatestTime = useRef(savedLatestTime);
   const [loaded, setLoaded] = useState<{ query: string; kind: string; index: ClipIndex } | null>(
       null,
     ),
@@ -181,8 +183,11 @@ export function ClipboardPanel({
       pendingPages.current.clear();
       const nextCursor = next.ids.indexOf(cursorId.current),
         available = new Set(next.ids);
-      const hasNewHistory =
-        !resetScroll.current && next.ids.some((id) => !previousIds.current.has(id));
+      const latestTime = next.latestCreatedAt ?? 0;
+      const hasNewHistory = resetScroll.current
+        ? restoredLatestTime.current > 0 && latestTime > restoredLatestTime.current
+        : next.ids.some((id) => !previousIds.current.has(id));
+      setSavedLatestTime(latestTime);
       previousIds.current = available;
       setLoadError('');
       setItems((old) => new Map([...old].filter(([id]) => available.has(id))));
@@ -229,6 +234,8 @@ export function ClipboardPanel({
     if (lastFilter.current.query === query && lastFilter.current.kind === kind) return;
     lastFilter.current = { query, kind };
     resetScroll.current = true;
+    restoredLatestTime.current = 0;
+    setSavedLatestTime(0);
     cursorId.current = '';
     cursorRef.current = 0;
     setCursor(0);

@@ -70,6 +70,18 @@ it('收藏、类型及中转 ID 范围在整个索引上筛选', () => {
   expect(store.clipIndex('', 'all', []).ids).toEqual([]);
 });
 
+it('索引只返回当前结果中最新的复制时间，收藏操作不改变时间', () => {
+  expect(store.clipIndex().latestCreatedAt).toBeUndefined();
+  store.addClip(clip('old', '匹配', { createdAt: 100 }));
+  store.addClip(clip('new', '其他', { createdAt: 200 }));
+  expect(store.clipIndex().latestCreatedAt).toBe(200);
+  expect(store.clipIndex('匹配').latestCreatedAt).toBe(100);
+  store.favorite('old', true);
+  expect(store.clipIndex('', 'favorite').latestCreatedAt).toBe(100);
+  store.addClip(clip('repeat', '匹配', { hash: 'old', createdAt: 300 }));
+  expect(store.clipIndex('匹配')).toMatchObject({ ids: ['old'], latestCreatedAt: 300 });
+});
+
 it('索引在筛选前限定最近一万条，空查询及收藏和中转区保留时间顺序', () => {
   store.db.exec(`
     WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10001)

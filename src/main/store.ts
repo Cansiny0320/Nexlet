@@ -190,11 +190,15 @@ export class Store {
       values.push(...board);
     }
     const sql = where.length
-      ? `SELECT c.id FROM (SELECT id,favorite,created FROM clips ORDER BY created DESC LIMIT 10000) c
+      ? `SELECT c.id,c.created FROM (SELECT id,favorite,created FROM clips ORDER BY created DESC LIMIT 10000) c
          LEFT JOIN clip_cache d ON d.id=c.id WHERE ${where.join(' AND ')} ORDER BY c.created DESC`
-      : 'SELECT id FROM clips ORDER BY created DESC LIMIT 10000';
-    const rows = this.db.prepare(sql).all(...values) as { id: string }[];
-    return { ids: rows.map((row) => row.id), revision: this.clipRevision };
+      : 'SELECT id,created FROM clips ORDER BY created DESC LIMIT 10000';
+    const rows = this.db.prepare(sql).all(...values) as { id: string; created: number }[];
+    return {
+      ids: rows.map((row) => row.id),
+      revision: this.clipRevision,
+      latestCreatedAt: rows[0]?.created,
+    };
   }
   clipPage(ids: string[], revision: number): ClipPage {
     const current = this.clipRevision;

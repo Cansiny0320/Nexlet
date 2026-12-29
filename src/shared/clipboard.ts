@@ -23,6 +23,7 @@ export interface ClipSummary extends Omit<ClipItem, 'hash' | 'html' | 'ocrText'>
 export interface ClipIndex {
   ids: string[];
   revision: number;
+  latestCreatedAt?: number;
 }
 export interface ClipPage {
   items: ClipSummary[];
