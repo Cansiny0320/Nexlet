@@ -108,7 +108,12 @@ else void bootstrap();
 
 async function bootstrap() {
   await app.whenReady();
-  if (process.platform === 'darwin') app.dock?.hide();
+  if (process.platform === 'darwin') {
+    app.setActivationPolicy('accessory');
+    app.on('did-become-active', () => {
+      if (app.dock?.isVisible()) app.setActivationPolicy('accessory');
+    });
+  }
   app.setAppUserModelId('app.nexlet.desktop');
   const store = new Store(app.getPath('userData'));
   const hostSecrets = new HostSecrets(store, safeStorage);

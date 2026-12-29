@@ -1,5 +1,6 @@
 import { prepareLinuxSmoke, smokeLinux } from './smoke-linux.mjs';
-import { _electron as electron } from '@playwright/test';
+import { _electron as electron, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
@@ -18,6 +19,13 @@ delete env.ELECTRON_RUN_AS_NODE;
 delete env.NEXLET_TEST_MODE;
 const linuxMarker = process.platform === 'linux' ? await prepareLinuxSmoke(data, env) : null;
 const executablePath = path.resolve(process.argv[2] || 'release/win-unpacked/Nexlet.exe');
+if (process.platform === 'darwin') {
+  const plist = path.resolve(path.dirname(executablePath), '../Info.plist');
+  const metadata = execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], {
+    encoding: 'utf8',
+  });
+  if (JSON.parse(metadata).LSUIElement !== true) throw Error('Expected LSUIElement in Info.plist');
+}
 const application = await electron.launch({
   executablePath,
   args: process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : [],
@@ -38,6 +46,17 @@ try {
       .map((d) => ({ scale: d.scaleFactor, width: d.workArea.width, height: d.workArea.height })),
   }));
   if (!info.packaged) throw Error('Expected packaged app');
+  if (info.platform === 'darwin') {
+    const main = await application.browserWindow(page);
+    const visible = () => main.evaluate((window) => window.isVisible());
+    const inDock = () => application.evaluate(({ app }) => app.dock.isVisible());
+    await expect.poll(visible).toBe(true);
+    expect(await inDock()).toBe(false);
+    await main.evaluate((window) => window.hide());
+    await application.evaluate(({ app }) => app.emit('activate'));
+    await expect.poll(visible).toBe(true);
+    expect(await inDock()).toBe(false);
+  }
   if (info.arch !== process.arch)
     throw Error('Packaged app architecture does not match the native runner');
   if (info.version !== JSON.parse(await readFile('package.json', 'utf8')).version)

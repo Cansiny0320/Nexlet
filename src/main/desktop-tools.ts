@@ -99,7 +99,10 @@ export class DesktopTools {
       this.sessions.delete(owner);
     });
     if (overlay || pin) {
-      window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      window.setVisibleOnAllWorkspaces(true, {
+        visibleOnFullScreen: true,
+        skipTransformProcessType: true,
+      });
       window.setAlwaysOnTop(true, overlay ? 'screen-saver' : 'floating');
     }
     try {
